@@ -62,3 +62,4 @@ __all__ = [
 
 # 语义层（约束 / 证据）
 from app.models.semantic import SemanticConstraint, SemanticEvidence
+from app.models.metric_definition import MetricDefinition

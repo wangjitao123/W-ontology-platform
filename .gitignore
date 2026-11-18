@@ -53,3 +53,14 @@ tmp/
 # AI workspace
 docs/superpowers/
 .legacy-vue-snapshot/
+
+# ── 运行时产物（不该进仓库）──
+.cubestore/
+cubes_backup_*/
+output/
+pytest-of-*/
+pip-unpack*/
+*.log
+*.bak
+*.bak-*
+.vscode/

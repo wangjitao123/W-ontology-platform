@@ -1,0 +1,14 @@
+{
+  "name": "bi-qa-unified-cube",
+  "version": "0.1.0",
+  "private": true,
+  "description": "BI 看板问数 — 统一 Cube 实例（销售/库存/财务/应收 四套模型共存）",
+  "scripts": {
+    "dev": "cubejs-server"
+  },
+  "dependencies": {
+    "@cubejs-backend/server": "1.7.37",
+    "@cubejs-backend/mysql-driver": "1.7.37",
+    "@cubejs-backend/schema-compiler": "1.7.37"
+  }
+}

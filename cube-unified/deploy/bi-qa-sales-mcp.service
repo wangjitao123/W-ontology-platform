@@ -1,0 +1,33 @@
+[Unit]
+Description=BI QA - Sales MCP (销售看板问数 MCP)
+Documentation=file:///opt/bi-qa/deploy/Linux部署指南.md
+After=network-online.target bi-qa-cube.service
+Wants=network-online.target
+Requires=bi-qa-cube.service
+
+[Service]
+Type=simple
+User=biqa
+Group=biqa
+WorkingDirectory=/opt/bi-qa/sales
+
+# 共享配置：LLM 地址 / CUBE_API_URL / secret（四个 MCP 共用一份）
+EnvironmentFile=-/opt/bi-qa/.env
+
+ExecStart=/opt/bi-qa/venv/bin/python mcp_server.py
+
+Restart=always
+RestartSec=5
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=bi-qa-sales-mcp
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/bi-qa
+
+[Install]
+WantedBy=multi-user.target

@@ -1,7 +1,7 @@
 <template>
   <aside class="sidebar">
     <div class="sidebar__logo">
-      <img src="/images/ontology/BONC.png" alt="BONC" class="sidebar__logo-img" />
+      <img src="/images/ontology/deepway-logo.png" alt="深向 Deepway" class="sidebar__logo-img" />
       <span class="sidebar__logo-divider"></span>
       <span class="sidebar__logo-text">Deep Way Ontology</span>
     </div>
@@ -71,6 +71,7 @@ function toggleSubmenu(path: string) {
 }
 
 const ico = {
+  define: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M2.5 4.5h5M2.5 8h5M2.5 11.5h3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M11 4.2l2.3 2.3-4.6 4.6-2.6.3.3-2.6z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>`,
   discover: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="8" cy="8" r="2" stroke="currentColor" stroke-width="1.4"/><path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" opacity="0.6"/></svg>`,
   dashboard: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="1.5" y="1.5" width="13" height="13" rx="2.5" stroke="currentColor" stroke-width="1.4"/><path d="M5 5v6M8 7.5v3.5M11 4v7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>`,
   sysBoard: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M2.5 10.5a6 6 0 1111 0" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M8 9.5l2.5-4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="10" r="1.2" fill="currentColor"/></svg>`,
@@ -110,6 +111,9 @@ const navGroups = [
   { label: '指标中心', items: [
     { path: '/metrics/ask', label: '问数', icon: ico.metrics },
     { path: '/metrics/explore', label: '指标探查', icon: ico.metrics },
+            { path: '/metrics/definitions', label: '指标定义', icon: ico.define },
+            { path: '/metrics/object-bindings', label: '对象指标绑定', icon: ico.tool },
+            { path: '/metrics/constraints', label: '约束管理', icon: ico.version },
     { path: '/metrics/objects', label: '对象指标', icon: ico.metrics },
     { path: '/metrics/semantics', label: '语义层', icon: ico.metrics },
   ]},
@@ -167,10 +171,20 @@ const navGroups = [
   flex-shrink: 0;
 }
 .sidebar__logo-img {
-  height: 18px;
+  /* 新 logo 是「三个菱形 + 深向」的横版（250x72，比例 3.47:1）。
+     原来 18px 是给纯文字标 BONC 的，这个尺寸下「深向」两字笔画会糊，
+     提到 20px：宽约 69px，侧栏 240px 内还放得下后面的产品名。 */
+  height: 20px;
   width: auto;
   object-fit: contain;
   flex-shrink: 0;
+}
+/* 深色主题：logo 墨色是 #000F17，压在 #1a1b1e 侧栏上几乎看不见，反色成白色。
+   这里刻意**不用** <picture media="prefers-color-scheme">——那跟的是操作系统主题，
+   而应用主题由 data-theme 控制：系统深色 + 应用浅色时会贴一个白 logo 在浅底上，
+   反而看不见。只按 data-theme 走才和界面实际一致。 */
+[data-theme='dark'] .sidebar__logo-img {
+  filter: brightness(0) invert(1);
 }
 .sidebar__logo-divider {
   width: 1px;

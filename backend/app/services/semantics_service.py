@@ -124,7 +124,13 @@ def list_evidence(db: Session, *, source: str | None = None) -> list[dict[str, A
 
 def overview(db: Session) -> dict[str, Any]:
     """语义层总览：给前端一屏看清"我们有多少治理内容"。"""
-    constraints = db.query(SemanticConstraint).all()
+    # 只统计 active：删除是软删（历史记录要留证据），
+    # 但总览的数字必须跟着"现有几条生效的约束"走，否则删了也不会减。
+    constraints = (
+        db.query(SemanticConstraint)
+        .filter(SemanticConstraint.status == "active")
+        .all()
+    )
     by_sev: dict[str, int] = {}
     by_type: dict[str, int] = {}
     for c in constraints:

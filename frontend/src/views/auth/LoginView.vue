@@ -2,7 +2,7 @@
   <div class="login">
     <div class="login__card">
       <div class="login__logo">
-        <img src="/images/ontology/BONC.png" alt="BONC" class="login__logo-img" />
+        <img src="/images/ontology/deepway-logo.png" alt="深向 Deepway" class="login__logo-img" />
         <div class="login__logo-text">
           <span class="login__brand">Deep Way</span>
           <span class="login__brand-sub">Ontology</span>
@@ -76,9 +76,16 @@ async function handleLogin() {
   margin-bottom: 8px;
 }
 .login__logo-img {
-  width: 40px;
-  height: 40px;
-  border-radius: 8px;
+  /* 原来这里是 40x40 的方形图标位（BONC 是方形标）。
+     新 logo 是横版（250x72，比例 3.47:1），塞进正方形会被压扁，
+     所以改成按高度定、宽度自适应。 */
+  height: 32px;
+  width: auto;
+  object-fit: contain;
+}
+/* 深色主题下 logo 墨色（#000F17）看不清，反色成白色。 */
+[data-theme='dark'] .login__logo-img {
+  filter: brightness(0) invert(1);
 }
 .login__logo-text {
   display: flex;

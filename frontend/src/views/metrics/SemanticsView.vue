@@ -7,9 +7,14 @@
           本体告诉你「有什么」，语义层告诉你「怎么算才算对」。下面是业务约束与它们的证据。
         </p>
       </div>
-      <button class="sem-btn" :disabled="loading" @click="load">
-        {{ loading ? '加载中…' : '刷新' }}
-      </button>
+      <div style="display: flex; gap: 10px; align-items: center">
+        <RouterLink to="/metrics/constraints" class="sem-btn sem-btn--primary">
+          管理约束
+        </RouterLink>
+        <button class="sem-btn" :disabled="loading" @click="load">
+          {{ loading ? '加载中…' : '刷新' }}
+        </button>
+      </div>
     </header>
 
     <!-- 总览 -->
@@ -144,6 +149,14 @@ onMounted(load)
 </script>
 
 <style scoped>
+.sem-btn--primary {
+  background: var(--semantic-600);
+  border-color: var(--semantic-600);
+  color: #fff;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
 .sem { display: flex; flex-direction: column; gap: 14px; padding: 4px; }
 .sem-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .sem-title { margin: 0; font-size: 17px; font-weight: 600; }

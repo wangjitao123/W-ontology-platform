@@ -19,7 +19,10 @@ const router = createRouter({
 
     // 指标中心（口径来自 Cube）
     { path: '/metrics/ask', name: 'metrics-ask', component: () => import('../views/metrics/AskView.vue'), meta: { title: '问数' } },
-    { path: '/metrics/explore', name: 'metrics-explore', component: () => import('../views/metrics/MetricsExploreView.vue'), meta: { title: '指标探查' } },
+    { path: '/metrics/explore', name: 'metrics-explore', component: () => import('../views/metrics/MetricsExploreView.vue'), meta: { title: '指标探查' } },
+    { path: '/metrics/definitions', name: 'metric-definitions', component: () => import('../views/metrics/MetricDefinitionsView.vue'), meta: { title: '指标定义' } },
+    { path: '/metrics/object-bindings', name: 'object-bindings', component: () => import('../views/metrics/ObjectBindingsView.vue'), meta: { title: '对象指标绑定' } },
+    { path: '/metrics/constraints', name: 'metrics-constraints', component: () => import('../views/metrics/ConstraintManageView.vue'), meta: { title: '约束管理' } },
     { path: '/metrics/objects', name: 'metrics-objects', component: () => import('../views/metrics/ObjectMetricsView.vue'), meta: { title: '对象指标' } },
   { path: '/metrics/semantics', name: 'metrics-semantics', component: () => import('../views/metrics/SemanticsView.vue'), meta: { title: '语义层' } },
 

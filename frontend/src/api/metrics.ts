@@ -6,7 +6,7 @@
  *   - 查询接口遇错会抛 AxiosError，后端把 detail.reason 放在 error.response.data.detail
  *     页面用 describeMetricError() 统一翻译成人话
  */
-import { get, post } from './client'
+import { get, post, put, del } from './client'
 
 export interface MeasureInfo {
   name: string
@@ -123,6 +123,147 @@ export interface ObjectMetricBindingInfo {
   metrics: string[]
 }
 
+// ── 指标定义（在平台上新建指标）──────────────────────────────
+// 口径的唯一真相在 Cube 的 YAML 里，这里只是把"写 YAML"做成接口。
+// 生成产物（build_cube_model.py 的产出）重新生成会覆盖平台写入的内容，
+// 所以接口会返回 generated 标记，前端要显式提示。
+
+export interface MetricDefinitionMeasure {
+  name: string
+  title: string
+  type: string
+  sql: string
+  description: string
+  createdByPlatform: boolean
+}
+
+export interface MetricDefinitionCube {
+  cube: string
+  title: string
+  fileName: string
+  generated: boolean
+  measureCount: number
+  measures: MetricDefinitionMeasure[]
+  dimensions: Array<{ name: string; title: string; type: string }>
+}
+
+export interface MetricDefinitionList {
+  modelDir: string
+  cubeCount: number
+  measureCount: number
+  cubes: MetricDefinitionCube[]
+}
+
+export interface MetricDefinitionPayload {
+  cube: string
+  measure: string
+  title?: string
+  type?: string
+  sql: string
+  description?: string
+  meta?: Record<string, unknown>
+  /** 仅新建 cube 时需要 */
+  cubeSql?: string
+  cubeTitle?: string
+  dimensions?: Array<{ name: string; title?: string; sql?: string; type?: string }>
+}
+
+export interface MetricDefinitionResult {
+  ok: boolean
+  validated?: boolean
+  persisted?: boolean
+  cube: string
+  measure: string
+  title?: string
+  fileName?: string
+  generatedFile?: boolean
+  warning?: string | null
+  backup?: string | null
+  fileRemoved?: boolean
+  message: string
+}
+
+export const metricDefinitionsApi = {
+  list: () => get<MetricDefinitionList>('/metrics/definitions'),
+  /** 校验并试跑，不落盘；失败会返回后端的原始报错 */
+  validate: (body: MetricDefinitionPayload) =>
+    post<MetricDefinitionResult>('/metrics/definitions/validate', body),
+  save: (body: MetricDefinitionPayload) =>
+    post<MetricDefinitionResult>('/metrics/definitions', body),
+  remove: (cube: string, measure: string) =>
+    del<MetricDefinitionResult>(
+      `/metrics/definitions/${encodeURIComponent(cube)}/${encodeURIComponent(measure)}`,
+    ),
+}
+// ── 对象 ↔ 指标绑定（管理）────────────────────────────────────
+// 这张表决定"问某个对象时去 Cube 查哪些指标、用什么列过滤"。
+// 没有绑定，问数只能走临时分析，没有统一口径。
+
+export interface ObjectBindingRow {
+  id: string
+  objectTypeId: string
+  objectTypeDisplay: string
+  objectKind: string
+  label: string
+  cube: string
+  keyColumn: string
+  filterMember: string
+  metrics: string[]
+  extraFilters: unknown[]
+  description: string
+  healthy: boolean
+  problems: string[]
+}
+
+export interface ObjectBindingPayload {
+  objectTypeId: string
+  cube: string
+  keyColumn: string
+  metrics: string[]
+  label?: string
+  description?: string
+  filterMember?: string
+  extraFilters?: unknown[]
+}
+
+export interface BindingCheck {
+  name: string
+  ok: boolean
+  detail: string
+}
+
+export interface BindingValidateResult {
+  ok: boolean
+  message: string
+  spec: Record<string, unknown>
+  checks: BindingCheck[]
+  probe: {
+    ok: boolean
+    objectKey: string | null
+    filterValue: string | null
+    data: unknown[]
+    error: { reason: string; message: string } | null
+  } | null
+}
+
+export const objectBindingApi = {
+  list: () => get<ObjectBindingRow[]>('/metrics/object-bindings/manage'),
+  validate: (body: ObjectBindingPayload) =>
+    post<BindingValidateResult>('/metrics/object-bindings/validate', body),
+  create: (body: ObjectBindingPayload) =>
+    post<{ ok: boolean; id: string; message: string }>('/metrics/object-bindings', body),
+  update: (id: string, body: ObjectBindingPayload) =>
+    put<{ ok: boolean; id: string; message: string }>(
+      `/metrics/object-bindings/${encodeURIComponent(id)}`, body),
+  remove: (id: string) =>
+    del<{ ok: boolean; id: string; message: string }>(
+      `/metrics/object-bindings/${encodeURIComponent(id)}`),
+  probe: (id: string, objectKey?: string) =>
+    post<any>(
+      `/metrics/object-bindings/${encodeURIComponent(id)}/probe` +
+        (objectKey ? `?object_key=${encodeURIComponent(objectKey)}` : ''),
+    ),
+}
 export const metricsApi = {
   health: () => get<MetricsHealth>('/metrics/health'),
 

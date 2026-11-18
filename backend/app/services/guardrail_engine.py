@@ -138,7 +138,10 @@ def _detect_snapshot_aggregate_without_date(
             return (
                 True,
                 f"SQL 对 {', '.join(tables)} 做 SUM/AVG，但没有出现 {date_col}，"
-                f"而该表跨多个快照日——结果会被重复累加（实测膨胀 89 倍）。",
+                f"而该表跨多个快照日——结果会被重复累加。"
+                # 不写死具体倍数：每个表的日期跨度不同（库龄表 143 天膨胀 100 倍，
+                # 别的表可能只有 3 天）。具体数字放在约束的 description 里。
+                f"（先限定到单个 {date_col} 再聚合）",
                 f"先按最新快照日限定（如 WHERE {date_col} = (SELECT MAX({date_col}) ...)）再聚合。",
                 "high",
             )

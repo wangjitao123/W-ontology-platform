@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.core.deps import get_current_user
 from app.database import get_db
 from app.services.metrics_cube import CubeClient, CubeError
 
@@ -197,3 +198,189 @@ def metrics_refresh() -> dict[str, Any]:
     global _catalog_cache
     _catalog_cache = None
     return {"ok": True}
+
+
+# ─── 指标定义（在平台上新建指标）────────────────────────────────────
+# 口径的唯一真相始终在 Cube 的 YAML 里。这里只是把"写 YAML"这件事做成接口：
+# 校验 → 写文件 → 等 Cube 热重载 → 真跑一条查询 → 失败自动回滚。
+
+class MetricDefinitionRequest(BaseModel):
+    cube: str = Field(..., description="cube 名，小写字母开头")
+    measure: str = Field(..., description="指标名，小写字母开头")
+    title: str | None = None
+    type: str = Field(default="sum", description="sum/count/avg/min/max/number/...")
+    sql: str = Field(..., description="度量表达式，例如 total_stock_value 或 SUM(...)/COUNT(*)")
+    description: str | None = None
+    meta: dict[str, Any] | None = None
+    # 仅"新建 cube"时需要
+    cubeSql: str | None = Field(default=None, description="新 cube 的源表 SELECT")
+    cubeTitle: str | None = None
+    dimensions: list[dict[str, Any]] | None = None
+
+
+@router.get("/definitions")
+def list_metric_definitions(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """列出所有 cube 与指标，标注来源文件、是否生成产物、是否平台创建。
+
+    用途：知道"哪些能安全改"。生成产物（build_cube_model.py 的产出）
+    重新生成会覆盖平台写入的内容，接口会返回 generated=true 提示。
+    """
+    from app.services import metric_definition_service as svc
+
+    try:
+        return svc.list_definitions(db)
+    except svc.MetricDefinitionError as e:
+        raise HTTPException(e.status, e.to_dict()) from None
+
+
+@router.post("/definitions/validate")
+def validate_metric_definition(req: MetricDefinitionRequest) -> dict[str, Any]:
+    """校验指标定义：写临时文件 → 等 Cube 编译 → 真跑一条查询 → 无论成败都还原。
+
+    为什么必须真跑查询：Cube 编译阶段**不校验列名**。写一个引用不存在列的
+    cube，/meta 照样返回它，只有 /load 才报 Unknown column。
+    """
+    from app.services import metric_definition_service as svc
+
+    try:
+        return svc.validate(req.model_dump())
+    except svc.MetricDefinitionError as e:
+        raise HTTPException(e.status, e.to_dict()) from None
+
+
+@router.post("/definitions")
+def create_metric_definition(
+    req: MetricDefinitionRequest,
+    db: Session = Depends(get_db),
+    user: Any = Depends(get_current_user),
+) -> dict[str, Any]:
+    """保存指标定义（新建 cube 或往现有 cube 追加 measure）。"""
+    from app.services import metric_definition_service as svc
+
+    try:
+        return svc.save(db, req.model_dump(), created_by=getattr(user, "id", None))
+    except svc.MetricDefinitionError as e:
+        raise HTTPException(e.status, e.to_dict()) from None
+
+
+@router.delete("/definitions/{cube}/{measure}")
+def delete_metric_definition(
+    cube: str,
+    measure: str,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """删除**平台创建**的指标。人手写的指标不允许从这里删。"""
+    from app.services import metric_definition_service as svc
+
+    try:
+        return svc.delete(db, cube, measure)
+    except svc.MetricDefinitionError as e:
+        raise HTTPException(e.status, e.to_dict()) from None
+
+
+# ─── 对象 ↔ 指标绑定（管理）────────────────────────────────────────
+# 这张表决定"问某个对象时该查哪些指标、用什么列过滤"。
+# 没有绑定，问数就只剩临时分析（无统一口径），所以必须能在平台上配。
+
+class ObjectMetricBindingRequest(BaseModel):
+    objectTypeId: str = Field(..., description="对象类型 id，如 ContractVehicle")
+    cube: str = Field(..., description="Cube 的 cube 名")
+    keyColumn: str = Field(..., description="用对象上的哪个属性值去过滤，如 contract_code")
+    metrics: list[str] = Field(..., min_length=1, description="cube 的度量名（裸名，不带前缀）")
+    label: str | None = None
+    description: str | None = None
+    filterMember: str | None = Field(
+        default=None,
+        description="cube 的过滤维度，默认 cube.keyColumn",
+    )
+    extraFilters: list[dict[str, Any]] | None = None
+
+
+@router.get("/object-bindings/manage")
+def manage_object_bindings(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    """列出全部绑定 + 健康标记（静态检查，不跑 Cube 查询）。
+
+    和 `/object-bindings` 的区别：那个是给"对象详情页"用的聚合视图，
+    这个是给管理页用的完整记录（带 id、健康状态、问题清单）。
+    """
+    from app.services import object_metric_binding_service as svc
+
+    try:
+        return svc.list_bindings(db)
+    except svc.BindingError as e:
+        raise HTTPException(e.status, e.to_dict()) from None
+
+
+@router.post("/object-bindings/validate")
+def validate_object_binding(
+    req: ObjectMetricBindingRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """校验绑定：静态检查四项 + 拿真实对象实例真跑一次查询。
+
+    静态检查查不出"值类型不匹配"（例如用字符串属性过滤时间维度），
+    所以必须真跑。见 object_metric_binding_service 的模块注释。
+    """
+    from app.services import object_metric_binding_service as svc
+
+    try:
+        return svc.validate(db, req.model_dump())
+    except svc.BindingError as e:
+        raise HTTPException(e.status, e.to_dict()) from None
+
+
+@router.post("/object-bindings")
+def create_object_binding(
+    req: ObjectMetricBindingRequest,
+    db: Session = Depends(get_db),
+    user: Any = Depends(get_current_user),
+) -> dict[str, Any]:
+    """创建绑定。"""
+    from app.services import object_metric_binding_service as svc
+
+    try:
+        return svc.create(db, req.model_dump())
+    except svc.BindingError as e:
+        raise HTTPException(e.status, e.to_dict()) from None
+
+
+@router.put("/object-bindings/{binding_id}")
+def update_object_binding(
+    binding_id: str,
+    req: ObjectMetricBindingRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services import object_metric_binding_service as svc
+
+    try:
+        return svc.update(db, binding_id, req.model_dump())
+    except svc.BindingError as e:
+        raise HTTPException(e.status, e.to_dict()) from None
+
+
+@router.delete("/object-bindings/{binding_id}")
+def delete_object_binding(
+    binding_id: str,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services import object_metric_binding_service as svc
+
+    try:
+        return svc.remove(db, binding_id)
+    except svc.BindingError as e:
+        raise HTTPException(e.status, e.to_dict()) from None
+
+
+@router.post("/object-bindings/{binding_id}/probe")
+def probe_object_binding(
+    binding_id: str,
+    object_key: str | None = None,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """按已有绑定试跑一次；不传 object_key 就自动挑一个真实实例。"""
+    from app.services import object_metric_binding_service as svc
+
+    try:
+        return svc.probe_existing(db, binding_id, object_key)
+    except svc.BindingError as e:
+        raise HTTPException(e.status, e.to_dict()) from None
