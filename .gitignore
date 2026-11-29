@@ -53,3 +53,15 @@ tmp/
 # AI workspace
 docs/superpowers/
 .legacy-vue-snapshot/
+
+# ── 本地运行时产物（2026-11 补：原规则只写了 backend/venv/）──
+.venv/
+venv/
+.cubestore/
+pip-*/
+*.egg-info/
+.pytest_cache/
+__pycache__/
+*.log
+_tmp_*.py
+backend/ontology.db

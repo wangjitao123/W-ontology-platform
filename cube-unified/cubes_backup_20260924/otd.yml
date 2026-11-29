@@ -1,0 +1,252 @@
+# 整车 OTD 看板 —— Cube 模型（第 6 个看板）
+#
+# 数据源：dwh_ads 五张 ADS 表（生产库，整表快照、无 dt 列，天级刷新）
+# 口径来源：《整车OTD看板-数仓开发技术方案》V1.4 终态 + 《智能体问数PRD-整车OTD看板》
+# 语义层：openchatbi/cube/semantics/otd_semantic.yaml（改口径去那里，本文件只做查询映射）
+#
+# ⚠️ 双轨时间语义（本看板特有）：
+#   - 计划类（排产量/分布）：stat_month / production_month，月粒度，按计划月份过滤
+#   - 事件类（上线量/入库量）：stat_date，日粒度，按统计日期过滤
+#   - 排产明细锁当月（PRD B05）：由 otd 守卫在查询层强制，历史月份不提供
+# ⚠️ 基地归并：1006+1008 → 临沂基地；1000 → 合肥基地（base_name 维度固化）
+
+cubes:
+# ---------- 模块 1：指标卡片 · 计划排产量（月粒度） ----------
+- name: otd_plan
+  title: OTD计划排产（月）
+  description: 整车OTD看板指标卡·计划排产量（粒度：基地 × 生产月份）
+  sql: SELECT * FROM dwh_ads.ads_otd_dashboard_plan
+  dimensions:
+  - name: factory_code
+    title: 工厂编码
+    sql: factory_code
+    type: string
+    description: 1000=合肥 1006/1008=临沂
+  - name: factory_name
+    title: 工厂名称
+    sql: factory_name
+    type: string
+    description: 合肥基地 / 临沂基地
+  - name: base_name
+    title: 基地
+    sql: CASE WHEN factory_code = '1000' THEN '合肥基地' ELSE '临沂基地' END
+    type: string
+    description: 基地口径（临沂=1006+1008 合并），用户问"基地"用这个
+  - name: stat_month
+    title: 生产月份
+    sql: stat_month
+    type: string
+    description: 格式 YYYYMM，如 202609
+  - name: stat_month_date
+    title: 生产月份(日期型)
+    sql: STR_TO_DATE(CONCAT(stat_month, '01'), '%Y%m%d')
+    type: time
+    description: 由 stat_month 派生，月粒度趋势用这个
+  measures:
+  - name: plan_qty
+    title: 计划排产量
+    sql: plan_qty
+    type: sum
+    description: 【计划口径·月粒度】当月计划生产整车数量（台），按最大已提交版本汇总
+
+# ---------- 模块 1：指标卡片 · 上线量/入库量（日粒度） ----------
+- name: otd_daily
+  title: OTD上线入库（日）
+  description: 整车OTD看板指标卡·上线量/入库量（粒度：基地 × 统计日期）
+  sql: SELECT * FROM dwh_ads.ads_otd_dashboard_online_inbound
+  dimensions:
+  - name: factory_code
+    title: 工厂编码
+    sql: factory_code
+    type: string
+    description: 1000=合肥 1006/1008=临沂
+  - name: factory_name
+    title: 工厂名称
+    sql: factory_name
+    type: string
+    description: 合肥基地 / 临沂基地
+  - name: base_name
+    title: 基地
+    sql: CASE WHEN factory_code = '1000' THEN '合肥基地' ELSE '临沂基地' END
+    type: string
+    description: 基地口径（临沂=1006+1008 合并）
+  - name: stat_date
+    title: 统计日期
+    sql: stat_date
+    type: time
+    description: 事件日粒度（每天一行），上线/入库趋势与区间过滤用这个
+  measures:
+  - name: online_qty
+    title: 上线量
+    sql: online_qty
+    type: sum
+    description: 【事件口径·日粒度】当期进入生产线的整车数量（台），一行一台车
+  - name: inbound_qty
+    title: 入库量
+    sql: inbound_qty
+    type: sum
+    description: 【事件口径·日粒度】当期完工入库的整车数量（台），入库类型=整车采购入库
+
+# ---------- 模块 2：多维度分布 · 排产量（月粒度） ----------
+- name: otd_distribution_plan
+  title: OTD排产分布（月）
+  description: 整车OTD看板模块2·排产量多维度分布（粒度：分布类型 × 维度值 × 基地 × 生产月份）
+  sql: SELECT * FROM dwh_ads.ads_otd_dimension_distribution
+  dimensions:
+  - name: distribution_type
+    title: 分布类型
+    sql: distribution_type
+    type: string
+    description: vehicle_model=车型 battery_supplier=电池供应商 edrive_supplier=电驱桥供应商
+  - name: dimension_value
+    title: 分布维度值
+    sql: dimension_value
+    type: string
+    description: 车型名称或供应商名称
+  - name: factory_code
+    title: 工厂编码
+    sql: factory_code
+    type: string
+    description: 1000=合肥 1006/1008=临沂
+  - name: base_name
+    title: 基地
+    sql: CASE WHEN factory_code = '1000' THEN '合肥基地' ELSE '临沂基地' END
+    type: string
+    description: 基地口径（临沂=1006+1008 合并）
+  - name: stat_month
+    title: 生产月份
+    sql: stat_month
+    type: string
+    description: 格式 YYYYMM
+  - name: stat_month_date
+    title: 生产月份(日期型)
+    sql: STR_TO_DATE(CONCAT(stat_month, '01'), '%Y%m%d')
+    type: time
+    description: 由 stat_month 派生，月粒度过滤用
+  measures:
+  - name: plan_qty
+    title: 计划排产量
+    sql: plan_qty
+    type: sum
+    description: 【计划口径·月粒度】该维度值的当月计划排产量（台）
+
+# ---------- 模块 2：多维度分布 · 上线/入库（日粒度，当前仅车型） ----------
+- name: otd_distribution_daily
+  title: OTD分布事实（日）
+  description: 整车OTD看板模块2·车型分布上线/入库（粒度：车型 × 基地 × 统计日期）
+  sql: SELECT * FROM dwh_ads.ads_otd_dimension_distribution_fact_1da
+  dimensions:
+  - name: distribution_type
+    title: 分布类型
+    sql: distribution_type
+    type: string
+    description: 当前仅 vehicle_model
+  - name: dimension_value
+    title: 分布维度值
+    sql: dimension_value
+    type: string
+    description: 车型名称（未匹配维表的物料回退物料号）
+  - name: factory_code
+    title: 工厂编码
+    sql: factory_code
+    type: string
+    description: 1000=合肥 1006/1008=临沂
+  - name: base_name
+    title: 基地
+    sql: CASE WHEN factory_code = '1000' THEN '合肥基地' ELSE '临沂基地' END
+    type: string
+    description: 基地口径（临沂=1006+1008 合并）
+  - name: stat_date
+    title: 统计日期
+    sql: stat_date
+    type: time
+    description: 事件日粒度
+  measures:
+  - name: online_qty
+    title: 上线量
+    sql: online_qty
+    type: sum
+    description: 【事件口径·日粒度】该车型当期上线量（台）
+  - name: inbound_qty
+    title: 入库量
+    sql: inbound_qty
+    type: sum
+    description: 【事件口径·日粒度】该车型当期入库量（台）
+
+# ---------- 模块 3：排产明细（锁当月） ----------
+- name: otd_schedule_detail
+  title: OTD排产明细
+  description: 整车OTD看板模块3·排产明细全字段（粒度：物料 × 基地 × 生产月份；查询锁当月，由 otd 守卫强制）
+  sql: SELECT * FROM dwh_ads.ads_otd_production_schedule_detail
+  dimensions:
+  - name: factory_code
+    title: 工厂编码
+    sql: factory_code
+    type: string
+    description: 1000=合肥 1006/1008=临沂
+  - name: factory_name
+    title: 工厂名称
+    sql: factory_name
+    type: string
+    description: 合肥基地 / 临沂基地
+  - name: base_name
+    title: 基地
+    sql: CASE WHEN factory_code = '1000' THEN '合肥基地' ELSE '临沂基地' END
+    type: string
+    description: 基地口径（临沂=1006+1008 合并）
+  - name: vehicle_model
+    title: 车型
+    sql: vehicle_model
+    type: string
+    description: 星辰404/星途405 等（dim_otd_vehicle_model 维表拼接；⚠️ 口径待业务复核）
+  - name: battery_supplier
+    title: 电池供应商
+    sql: battery_supplier
+    type: string
+    description: 特征值 ZCF 映射（如 宁德时代/DW自装电池）
+  - name: edrive_supplier
+    title: 电驱桥供应商
+    sql: edrive_supplier
+    type: string
+    description: 特征值 ZCJ 映射（如 绿控P3电机/时代260电机）
+  - name: production_month
+    title: 生产月份
+    sql: production_month
+    type: string
+    description: 格式 YYYYMM；⚠️ 排产明细查询锁当月（PRD B05），由 otd 守卫强制
+  measures:
+  - name: plan_qty
+    title: 计划排产量
+    sql: plan_qty
+    type: sum
+    description: 【计划口径·月粒度】该维度组合的当月计划排产量（台）
+  - name: change_qty
+    title: 变更量
+    sql: change_qty
+    type: sum
+    description: 排产计划版本变更幅度（台），最大版本−最小版本，负值=计划减少
+  - name: online_qty
+    title: 实际上线量
+    sql: online_qty
+    type: sum
+    description: 【事件口径·月粒度固化】该维度组合的当月实际上线量（台）
+  - name: inbound_qty
+    title: 入库量
+    sql: inbound_qty
+    type: sum
+    description: 【事件口径·月粒度固化】该维度组合的当月入库量（台）
+  - name: opening_inventory
+    title: 期初库存
+    sql: opening_inventory
+    type: sum
+    description: 当月1号整车库存快照（台）
+  - name: return_qty
+    title: 退车量
+    sql: return_qty
+    type: sum
+    description: 当月退车量（台），一车一台，排除当天
+  - name: sales_plan_qty
+    title: 计划销售量
+    sql: sales_plan_qty
+    type: sum
+    description: 当月计划销售量（台），CRM 订单 type=0 且未取消、按创建时间年月、排除当天

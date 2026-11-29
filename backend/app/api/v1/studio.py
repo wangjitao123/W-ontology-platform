@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+import logging
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -19,12 +21,26 @@ from app.models.entity import OntologyEntity, EntityAttribute
 from app.models.relation import EntityRelation
 from app.models.rule import BusinessRule, EntityAction
 from app.models.function import OntologyFunction
+from app.services.object_store import get_object_store
 
 router = APIRouter(prefix="/studio", tags=["studio"])
+
+logger = logging.getLogger(__name__)
 
 
 _TIER_LABEL = {1: "核心", 2: "领域", 3: "场景"}
 _SCHEMA_VERSION = "V3.1"
+
+# 实例层上限：演示规模设计，防止一次把大表全拉进内存
+_ABOX_MAX_ROWS = 1000
+_ABOX_MAX_LINKS = 5000
+_ABOX_MAX_INDIVIDUALS = 2000
+
+# 实例层结果缓存：abox 每次要查 9 张物理表，而前端会轮询 + 多个接口同时命中，
+# 源连接有 rate_limit_qps 限制（默认 20），不缓存会触发限流并静默丢数据。
+# 实例数据是低频变化的，短 TTL 缓存既避免限流，也让 /studio 明显变快。
+_ABOX_CACHE_TTL_SECONDS = 60.0
+_abox_cache: tuple[float, list[dict[str, Any]], list[dict[str, Any]]] | None = None
 
 
 # ─── TBox: 术语层 ────────────────────────────────────────────────────
@@ -73,6 +89,10 @@ def get_tbox(db: Session = Depends(get_db)) -> dict[str, Any]:
             "apiName": e.name,
             "displayName": e.name_cn,
             "id": e.id,
+            # entity（身份稳定）/ snapshot（事实快照）/ report（聚合报表）。
+            # 前端据此分组：不该把报表和实体混在一张图里。
+            "objectKind": (e.config_json or {}).get("object_kind") or "entity",
+            "objectKindLabel": (e.config_json or {}).get("object_kind_label"),
             "primaryKey": _primary_key_of(e),
             "titleProperty": _title_property_of(e),
             "tier": e.tier,
@@ -105,6 +125,8 @@ def get_tbox(db: Session = Depends(get_db)) -> dict[str, Any]:
             "relType": r.rel_type,
             "acyclic": r.acyclic,
             "description": r.description or "",
+            # 实例层遍历依据；为空表示这条关系只能画在 Schema 层
+            "joinKeys": r.join_keys or [],
         })
 
     tier_breakdown = {f"Tier{t}": [e.name for e in entities if e.tier == t] for t in (1, 2, 3)}
@@ -132,7 +154,9 @@ def get_tbox(db: Session = Depends(get_db)) -> dict[str, Any]:
 @router.get("/abox")
 def get_abox(db: Session = Depends(get_db)) -> dict[str, Any]:
     """A-box 断言层：基于属性映射推算实例数 + 字段覆盖率"""
+    _t0 = time.perf_counter()
     entities = db.query(OntologyEntity).all()
+    _t1 = time.perf_counter()
 
     # 一次性加载所有 asset，按 table_name 建索引
     from app.models.asset import Asset
@@ -192,24 +216,135 @@ def get_abox(db: Session = Depends(get_db)) -> dict[str, Any]:
         individuals_total += instance_count
         by_object[e.name] = instance_count
 
+    # ── 实例层：拉真实行 + 按 join_keys 连边 ─────────────────────────
+    individuals, links = _instance_layer(db, entities)
+    _t2 = time.perf_counter()
+    # 仅在偏慢时留痕（项目未配置 logging.basicConfig，root 默认 WARNING，info 会被丢弃）
+    if (_t2 - _t0) > 0.5:
+        logger.warning(
+            "abox 耗时: 查实体 %.0fms + 实例层 %.0fms = %.0fms",
+            (_t1 - _t0) * 1000, (_t2 - _t1) * 1000, (_t2 - _t0) * 1000,
+        )
+
     return {
         "kind": "abox",
         "version": _SCHEMA_VERSION,
         "generatedAt": _now_iso(),
-        "source": "datasources.record_count via attribute.source_table",
+        "source": "real rows via attribute.source_table + relation.join_keys",
         "meta": {
             "individualCount": individuals_total,
-            "linkCount": 0,
+            "linkCount": len(links),
+            "individualsReturned": len(individuals),
+            "linksReturned": len(links),
             "scenarios": _all_scenarios(entities),
             "byObjectType": by_object,
         },
-        "individuals": [],
+        "individuals": individuals,
+        "links": links,
         "hydration": hydration,
     }
 
 
-# ─── RBox: 规则层 ────────────────────────────────────────────────────
+@router.get("/instance/{object_type}/{instance_id}")
+def get_instance_neighbors(
+    object_type: str, instance_id: str, db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    """取单个实例的一跳邻居。
 
+    `instance_id` 是实例的主键值（不是拼接后的 "Type:value"），
+    返回该实例本身、与它直接相连的实例，以及它们之间的连线。
+    """
+    entities = db.query(OntologyEntity).all()
+    individuals, links = _instance_layer(db, entities)
+
+    node_id = f"{object_type}:{instance_id}"
+    by_id = {i["id"]: i for i in individuals}
+    if node_id not in by_id:
+        return {
+            "nodeId": node_id,
+            "found": False,
+            "node": None,
+            "neighbors": [],
+            "links": [],
+        }
+
+    touched = [
+        lk for lk in links
+        if lk["source"] == node_id or lk["target"] == node_id
+    ]
+    neighbor_ids = set()
+    for lk in touched:
+        neighbor_ids.add(lk["source"] if lk["target"] == node_id else lk["target"])
+    neighbor_ids.discard(node_id)
+
+    return {
+        "nodeId": node_id,
+        "found": True,
+        "node": by_id[node_id],
+        "neighbors": [by_id[n] for n in sorted(neighbor_ids) if n in by_id],
+        "links": touched,
+    }
+
+
+# ─── 实例级连线（Object Link）──────────────────────────────────────
+
+@router.get("/links")
+def list_links(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """关系定义 + 每条关系当前物化了多少条实例连线。
+
+    与 `/tbox` 的 linkTypes 区别：那里只输出类型级定义（join 键、基数），
+    这里额外带上**实例层的实际边数**，能立刻看出哪条关系是空的。
+    """
+    from app.services.object_link_service import definitions
+
+    rows = definitions(db)
+    return {
+        "kind": "object_links",
+        "totalRelations": len(rows),
+        "totalLinks": sum(r["linkCount"] for r in rows),
+        "relations": rows,
+    }
+
+
+@router.post("/links/rebuild")
+def rebuild_links(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """按 join_keys 重新物化所有关系的实例连线。
+
+    对象索引同步后会自动调；手动改动 join_keys 之后也应跑一次，
+    否则界面上看到的还是旧边。
+    """
+    from app.services.object_link_service import rebuild_all
+
+    return rebuild_all(db)
+
+
+# ─── 对象索引（Object Index）────────────────────────────────────────
+
+@router.post("/index/sync")
+def sync_object_index(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """全量重建对象索引。
+
+    索引是对象实例的物化副本，源表仍是唯一真相；同步后 /studio/abox
+    与 /object-sets/* 都从索引读，不再每次回源查表。
+    """
+    from app.services.data_plane.object_index_service import ObjectIndexService
+
+    result = ObjectIndexService(db).sync_all()
+    # 索引变了，实例层缓存必须失效
+    global _abox_cache
+    _abox_cache = None
+    return result
+
+
+@router.get("/index/stats")
+def object_index_stats(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """对象索引的规模与每个类型的同步状态。"""
+    from app.services.data_plane.object_index_service import ObjectIndexService
+
+    return ObjectIndexService(db).stats()
+
+
+# ─── RBox: 规则层 ────────────────────────────────────────────────────
 @router.get("/rbox")
 def get_rbox(db: Session = Depends(get_db)) -> dict[str, Any]:
     """R-box 规则层：业务规则定义"""
@@ -288,7 +423,11 @@ def get_capability(db: Session = Depends(get_db)) -> dict[str, Any]:
             "writesState": True,
             "implRef": f"action_executor::{a.name}",
             "description": desc,
-            "actionType": a.type,
+            # EntityAction 没有 `type`；分类字段是 `action_type`
+            # （notification / call_function / sql_exec / api_call ...）。
+            # entity_actions 长期为 0 行，所以这行从未被执行过，
+            # 一旦有动作就 AttributeError → 整个 capability 接口 500。
+            "actionType": a.action_type,
         })
 
     function_list = []
@@ -639,3 +778,327 @@ def _normalize_data_type(t: str | None) -> str:
         "date": "Date", "json": "Json", "ref": "Reference",
         "computed": "Computed", "enum": "Enum",
     }.get(t.lower(), t.capitalize())
+
+
+# ─── 实例层（A-box）─────────────────────────────────────────────────
+
+def _same_value(a: Any, b: Any) -> bool:
+    """实例连线用的等值比较：NULL 不参与匹配，其余按字符串比。"""
+    if a is None or b is None:
+        return False
+    return str(a) == str(b)
+
+
+def _fetch_all_rows(db: Session, asset: Any) -> list[dict[str, Any]]:
+    """取一张物理表的行（上限 _ABOX_MAX_ROWS）。
+
+    标识符引号必须跟随连接方言：MySQL 用反引号，PostgreSQL 用双引号。
+    写死反引号会让 PG 连接的 AST 安全审查 ParseError(ast_failed)。
+    """
+    from app.connectors import ConnectorRegistry
+    from app.models.connection import Connection
+    from app.services.data_plane.execute_service import ExecuteRequest, ExecuteService
+
+    table = (asset.locator or {}).get("table") or ""
+    if not table:
+        return []
+
+    conn = db.get(Connection, asset.connection_id) if asset.connection_id else None
+    quote = ConnectorRegistry.get(conn.type).quote_identifier() if conn else '"'
+    sql = f"SELECT * FROM {quote}{table}{quote} LIMIT {_ABOX_MAX_ROWS}"
+    started = time.perf_counter()
+    try:
+        result = ExecuteService(db).execute(
+            ExecuteRequest(asset_id=asset.id, sql=sql, purpose="studio.abox")
+        )
+    except Exception:
+        logger.exception("abox: 读取表 %s 失败，跳过该对象的实例", table)
+        return []
+    elapsed = time.perf_counter() - started
+    # 单表超过 1s 说明源库/连接池在排队；留痕便于定位（正常应 <100ms）
+    if elapsed > 1.0:
+        logger.warning("abox: 读取表 %s 耗时 %.2fs（异常偏慢）", table, elapsed)
+
+    columns = result.columns or []
+    return [dict(zip(columns, row)) for row in (result.rows or [])]
+
+
+def _build_instance_layer(
+    db: Session, entities: list[OntologyEntity]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """组装实例节点与实例级连线。
+
+    优先读对象索引（object_index，本地元数据库）；索引为空时回退到直接查源表。
+
+    连线用 relation.join_keys 在内存里做等值匹配，不发跨表 SQL JOIN：
+    ExecuteService 的白名单只覆盖单个 Asset 的主表，跨 Asset JOIN 会被拦。
+    演示规模（每表 ≤ 1000 行）下内存匹配完全够用，且方言无关。
+    """
+    from app.models.asset import Asset
+    from app.services.data_plane.object_index_service import (
+        ObjectIndexService, object_key_of,
+    )
+
+    # 索引存在就用索引，免去每次回源（也避开连接的 rate_limit_qps）
+    index_svc = ObjectIndexService(db)
+    # 每个类型只取展示上限那么多行：索引可能有几万行（真实数仓），
+    # 全量加载会让 abox 从毫秒级退化到两秒级。
+    per_type = max(1, _ABOX_MAX_INDIVIDUALS // max(1, len(entities)))
+    indexed = index_svc.rows_by_type(limit_per_type=per_type) if index_svc.has_data() else {}
+
+    assets_by_table: dict[str, Asset] = {}
+    if not indexed:
+        for a in db.query(Asset).filter(Asset.status == "active").all():
+            tbl = (a.locator or {}).get("table")
+            if tbl:
+                assets_by_table[tbl] = a
+
+    individuals: list[dict[str, Any]] = []
+    # 对象名 -> (行列表, 主键列名)
+    rows_by_entity: dict[str, tuple[list[dict[str, Any]], str]] = {}
+
+    for e in entities:
+        rows = indexed.get(e.id)
+        if rows is None:
+            # 该类型没有索引 → 回源
+            mapped = [a for a in e.attributes if a.source_table]
+            if not mapped:
+                continue
+            asset = assets_by_table.get(mapped[0].source_table)
+            if not asset:
+                continue
+            rows = _fetch_all_rows(db, asset)
+        if not rows:
+            continue
+
+        pk = _primary_key_of(e)
+        title_prop = _title_property_of(e)
+        rows_by_entity[e.name] = (rows, pk)
+
+        for row in rows:
+            if len(individuals) >= _ABOX_MAX_INDIVIDUALS:
+                break
+            # 用 object_key_of 支持复合主键（如 合同 × 产品组合）
+            raw_id = object_key_of(e, row)
+            individuals.append({
+                "id": f"{e.name}:{raw_id}",
+                "objectType": e.name,
+                "objectTypeDisplay": e.name_cn,
+                "title": str(row.get(title_prop) or raw_id or ""),
+                "primaryKeyValue": None if raw_id is None else str(raw_id),
+                "properties": {
+                    k: (None if v is None else str(v)) for k, v in row.items()
+                },
+            })
+
+    entity_map = {e.id: e for e in entities}
+    links: list[dict[str, Any]] = []
+
+    # 优先用物化连线（Postgres object_link）。旧实现要在内存里做
+    # 源类型 × 目标类型的两两比较：WmsAging(1.3 万) × B2bAging(2.9 万)
+    # 就是 3.7 亿次，实际跑不动，等于一条边也画不出来。
+    store = get_object_store()
+    if store is not None:
+        from app.services.object_link_service import definitions as _link_defs
+
+        rel_meta = {r["id"]: r for r in _link_defs(db)}
+        # 节点集被 per_type 截断过，而连线是全量的：只画两端都在图上的边，
+        # 否则前端会拿到一堆指向不存在节点的悬空边。
+        node_ids = {i["id"] for i in individuals}
+        for row in store.links_by_type_pair():
+            if len(links) >= _ABOX_MAX_LINKS:
+                break
+            src_id = f"{row['fromType']}:{row['fromKey']}"
+            tgt_id = f"{row['toType']}:{row['toKey']}"
+            if src_id not in node_ids or tgt_id not in node_ids:
+                continue
+            meta = rel_meta.get(row["relId"]) or {}
+            links.append({
+                "id": f"{row['relId']}:{row['fromKey']}:{row['toKey']}",
+                "linkType": meta.get("name") or row["relId"],
+                "label": meta.get("displayName") or meta.get("name") or row["relId"],
+                "source": src_id,
+                "target": tgt_id,
+                "sourceType": row["fromType"],
+                "targetType": row["toType"],
+            })
+        return individuals, links
+
+    for rel in db.query(EntityRelation).all():
+        pairs = [
+            (jk.get("from_column"), jk.get("to_column"))
+            for jk in (rel.join_keys or [])
+            if isinstance(jk, dict) and jk.get("from_column") and jk.get("to_column")
+        ]
+        if not pairs:
+            continue
+
+        src = entity_map.get(rel.from_entity_id)
+        tgt = entity_map.get(rel.to_entity_id)
+        if not src or not tgt:
+            continue
+        src_rows = rows_by_entity.get(src.name)
+        tgt_rows = rows_by_entity.get(tgt.name)
+        if not src_rows or not tgt_rows:
+            continue
+
+        s_list, s_pk = src_rows
+        t_list, t_pk = tgt_rows
+        for srow in s_list:
+            if len(links) >= _ABOX_MAX_LINKS:
+                break
+            for trow in t_list:
+                if all(_same_value(srow.get(fc), trow.get(tc)) for fc, tc in pairs):
+                    links.append({
+                        "id": f"{rel.name}:{srow.get(s_pk)}:{trow.get(t_pk)}",
+                        "linkType": rel.name,
+                        "label": rel.description or rel.name,
+                        "source": f"{src.name}:{srow.get(s_pk)}",
+                        "target": f"{tgt.name}:{trow.get(t_pk)}",
+                        "sourceType": src.name,
+                        "targetType": tgt.name,
+                    })
+
+    return individuals, links
+
+
+def _build_instance_layer_from_links(
+    db: Session, entities: list[OntologyEntity], store: Any
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """以连线为骨架构建实例层。
+
+    按"每类取前 N 行"采样的话，连线两端几乎不可能同时落在样本里——实测
+    59k 个实例里画出来的边只有 189 条。所以这里反过来：先看边，把**有连接
+    的实例**优先放进图（按度数从高到低，让枢纽节点进中心），预算还有剩
+    再补孤立节点。
+
+    这样 twin 视图画出来的是真实的关联网络，而不是一片散点。
+    """
+    entity_map = {e.id: e for e in entities}
+    all_links = store.links_by_type_pair()
+
+    # 按关系分组。全局按度数取节点会让"边多的关系"吃光预算，另外几条关系
+    # 一条边都画不出来（实测 5 条关系只显示了 2 条），所以每个关系分一份配额。
+    by_rel: dict[str, list[tuple[tuple[str, str], tuple[str, str]]]] = {}
+    for lk in all_links:
+        a = (lk["fromType"], lk["fromKey"])
+        b = (lk["toType"], lk["toKey"])
+        by_rel.setdefault(lk["relId"], []).append((a, b))
+
+    node_budget = _ABOX_MAX_INDIVIDUALS
+    connected_budget = int(node_budget * 0.8)
+
+    # 80% 预算给有连接的节点，每个关系均分
+    chosen: list[tuple[str, str]] = []
+    chosen_set: set[tuple[str, str]] = set()
+    if by_rel:
+        per_rel = max(1, connected_budget // len(by_rel))
+        for rel_id, pairs in by_rel.items():
+            degree: dict[tuple[str, str], int] = {}
+            for a, b in pairs:
+                degree[a] = degree.get(a, 0) + 1
+                degree[b] = degree.get(b, 0) + 1
+            taken = 0
+            for key, _ in sorted(degree.items(), key=lambda kv: (-kv[1], kv[0])):
+                if key in chosen_set:
+                    continue
+                chosen.append(key)
+                chosen_set.add(key)
+                taken += 1
+                if taken >= per_rel or len(chosen) >= connected_budget:
+                    break
+
+    # 补孤立节点：各类型按主键顺序取，跳过已在图里的
+    if len(chosen) < node_budget:
+        per_type = max(1, (node_budget - len(chosen)) // max(1, len(entities)))
+        for e in entities:
+            rows = store.query(e.id, page=1, page_size=per_type, include_props=False)
+            for item in rows.get("items", []):
+                key = (e.id, item["objectKey"])
+                if key in chosen_set:
+                    continue
+                chosen.append(key)
+                chosen_set.add(key)
+                if len(chosen) >= node_budget:
+                    break
+            if len(chosen) >= node_budget:
+                break
+
+    # 一次取回所有节点属性
+    props_map = store.objects_by_keys(chosen)
+
+    individuals: list[dict[str, Any]] = []
+    for etype, okey in chosen:
+        info = props_map.get((etype, okey))
+        if info is None:
+            continue                   # 对象已被删除，跳过
+        e = entity_map.get(etype)
+        individuals.append({
+            "id": f"{etype}:{okey}",
+            "objectType": etype,
+            "objectTypeDisplay": e.name_cn if e else etype,
+            "title": info.get("title") or okey,
+            "primaryKeyValue": okey,
+            "properties": {
+                k: (None if v is None else str(v))
+                for k, v in (info.get("properties") or {}).items()
+            },
+        })
+
+    node_ids = {i["id"] for i in individuals}
+
+    # 边也按关系配额，避免边多的关系把图堆满
+    links: list[dict[str, Any]] = []
+    per_rel_links = max(1, _ABOX_MAX_LINKS // max(1, len(by_rel)))
+    for rel_id, pairs in by_rel.items():
+        taken = 0
+        for a, b in pairs:
+            if taken >= per_rel_links or len(links) >= _ABOX_MAX_LINKS:
+                break
+            src_id = f"{a[0]}:{a[1]}"
+            tgt_id = f"{b[0]}:{b[1]}"
+            if src_id not in node_ids or tgt_id not in node_ids:
+                continue
+            links.append({
+                "id": f"{rel_id}:{a[1]}:{b[1]}",
+                "linkType": rel_id,
+                "label": rel_id,
+                "source": src_id,
+                "target": tgt_id,
+                "sourceType": a[0],
+                "targetType": b[0],
+            })
+            taken += 1
+
+    # 关系 id → 短名，供前端图例
+    from app.services.object_link_service import definitions as _link_defs
+
+    rel_meta = {r["id"]: r for r in _link_defs(db)}
+    for lk in links:
+        meta = rel_meta.get(lk["linkType"]) or {}
+        lk["linkType"] = meta.get("name") or lk["linkType"]
+        lk["label"] = meta.get("displayName") or lk["linkType"]
+
+    return individuals, links
+
+
+def _instance_layer(db: Session, entities: list[OntologyEntity]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """带 TTL 缓存的实例层入口。
+
+    abox 和 instance-neighbors 都会调用；每次真实计算要对源库发 9 条查询，
+    前端一刷新就可能连打多次，直接超 rate_limit_qps 而丢数据。缓存 15 秒。
+    """
+    global _abox_cache
+    now = time.time()
+    if _abox_cache is not None and now - _abox_cache[0] < _ABOX_CACHE_TTL_SECONDS:
+        return _abox_cache[1], _abox_cache[2]
+
+    # 有对象存储时走"以连线为骨架"的路径——否则按行采样会画出几乎为空的图
+    store = get_object_store()
+    if store is not None:
+        individuals, links = _build_instance_layer_from_links(db, entities, store)
+    else:
+        individuals, links = _build_instance_layer(db, entities)
+
+    _abox_cache = (now, individuals, links)
+    return individuals, links

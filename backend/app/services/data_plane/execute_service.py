@@ -294,6 +294,13 @@ class ExecuteService:
             connector = ConnectorRegistry.get(connection.type)
             with self.conn_svc.with_conn(connection.id) as raw:
                 result = connector.execute_sql_with_params(raw, compiled_sql, req.params or {})
+                # 写语句必须显式提交：with_conn 归还连接前会 rollback（避免
+                # `idle in transaction`），未提交的 DML 会被直接丢弃，
+                # 表现为"报告 rows_affected=1 但库里没变"。
+                if not intro.is_select:
+                    commit = getattr(raw, "commit", None)
+                    if commit is not None:
+                        commit()
             columns = result.get("columns") or []
             rows = result.get("rows") or []
 
@@ -303,7 +310,7 @@ class ExecuteService:
 
             # 列级脱敏
             rows = _apply_sensitivity(columns, rows, asset.sensitivity_tags)
-            return self._finalize(log, columns, rows)
+            return self._finalize(log, columns, rows, affected=result.get("rowCount"))
 
         except ExecuteBlocked as e:
             log.blocked = True
@@ -387,8 +394,13 @@ class ExecuteService:
         return names
 
     # ── 收尾 ───────────────────────────────────────────
-    def _finalize(self, log: ExecutionLog, columns: list[str], rows: list[list]) -> ExecuteResult:
-        log.rows_returned = len(rows)
+    def _finalize(
+        self, log: ExecutionLog, columns: list[str], rows: list[list],
+        affected: int | None = None,
+    ) -> ExecuteResult:
+        # DML 没有结果集，rows 为空但真正影响的行数在 rowCount 里
+        count = affected if affected is not None else len(rows)
+        log.rows_returned = count
         log.duration_ms = int((datetime.utcnow() - log.started_at).total_seconds() * 1000)
         self._save_log(log)
         self.bus.emit("execution.completed", {
@@ -512,3 +524,22 @@ class ExecuteService:
             self._save_log(log)
             logger.exception("execute_on_connection failed: %s", e)
             raise
+
+
+# Action writeback switch.
+# ALLOWED_WRITE_PURPOSES defaults to an empty set: the data plane accepts no DML
+# by design. Only when ACTION_WRITEBACK_ENABLED is on do action writebacks pass;
+# Connection.writable must still be true, so both gates are required.
+def _apply_action_writeback_flag() -> None:
+    try:
+        from app.config import settings
+    except Exception:  # pragma: no cover
+        return
+    if settings.ACTION_WRITEBACK_ENABLED:
+        ExecuteService.ALLOWED_WRITE_PURPOSES = {
+            "action.modify_attribute",
+            "action.sql",
+        }
+
+
+_apply_action_writeback_flag()

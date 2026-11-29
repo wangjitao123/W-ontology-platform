@@ -1,0 +1,32 @@
+[Unit]
+Description=BI QA - Inventory Aging MCP (库存库龄问数 MCP)
+Documentation=file:///opt/bi-qa/deploy/Linux部署指南.md
+After=network-online.target bi-qa-cube.service
+Wants=network-online.target
+Requires=bi-qa-cube.service
+
+[Service]
+Type=simple
+User=biqa
+Group=biqa
+WorkingDirectory=/opt/bi-qa/inventory
+
+EnvironmentFile=-/opt/bi-qa/.env
+
+ExecStart=/opt/bi-qa/venv/bin/python mcp_server.py
+
+Restart=always
+RestartSec=5
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=bi-qa-inventory-mcp
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/bi-qa
+
+[Install]
+WantedBy=multi-user.target

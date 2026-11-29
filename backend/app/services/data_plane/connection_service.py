@@ -46,6 +46,24 @@ logger = logging.getLogger(__name__)
 _MAX_IDLE_SECONDS = 300
 
 
+def _end_transaction(raw: Any) -> None:
+    """结束驱动层可能残留的事务（DB-API 标准的 rollback）。
+
+    为什么必须做：psycopg2 在第一条 SELECT 上隐式开启事务，若连接直接归还池，
+    PostgreSQL 里会长期挂成 `idle in transaction`，一直持有 ACCESS SHARE 锁——
+    ALTER TABLE / VACUUM 会被卡死，连接池也会逐渐全被这种连接占满。
+    读路径上 rollback 与 commit 等价（没有需要保留的写）；
+    写路径上调用方已 commit，这里的 rollback 是 no-op。
+    """
+    rollback = getattr(raw, "rollback", None)
+    if rollback is None:
+        return
+    try:
+        rollback()
+    except Exception:
+        logger.debug("归还连接前 rollback 失败（已忽略）", exc_info=True)
+
+
 class _PooledConn:
     __slots__ = ("conn", "released_at")
 
@@ -421,6 +439,8 @@ class ConnectionService:
                 except Exception:
                     pass
             else:
+                # 先结束残留事务再入池，否则连接会停在 idle in transaction 占着锁
+                _end_transaction(raw)
                 pool.release(raw)
 
     def _must_get(self, conn_id: str) -> Connection:

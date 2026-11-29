@@ -19,6 +19,7 @@ from app.models.version import (
     OntologyVersionAttribute, OntologyVersionRelation,
 )
 from app.models.user import User
+from app.utils.identifiers import gen_uuid
 from app.models.scene import AipScene
 from app.models.agent import Agent
 from app.services.ontology_impact import (
@@ -47,6 +48,32 @@ class RejectRequest(BaseModel):
 
 class ApproveRequest(BaseModel):
     pass
+
+
+# ─── 草稿编辑：属性 ─────────────────────────────────────────────────
+# 没有这几个接口，"提出一个改动"在数据模型里就无法表达——
+# 版本只能冻结当前状态，diff/impact 永远返回空。
+# 只有 draft 状态可编辑；已提交/已发布的版本必须冻结，否则审计不可信。
+
+class AddAttributeRequest(BaseModel):
+    name: str
+    type: str = "string"
+    description: str = ""
+    required: bool = False
+    example: str | None = None
+    source_table: str | None = None
+    source_field: str | None = None
+    data_status: str = "未确认来源"
+
+class UpdateAttributeRequest(BaseModel):
+    name: str | None = None
+    type: str | None = None
+    description: str | None = None
+    required: bool | None = None
+    example: str | None = None
+    source_table: str | None = None
+    source_field: str | None = None
+    data_status: str | None = None
 
 
 # ─── 版本 CRUD ──────────────────────────────────────────────────────
@@ -191,8 +218,122 @@ def remove_entity(version_id: str, entity_id: str, db: Session = Depends(get_db)
     return {"message": "实体已移除"}
 
 
-# ─── 一致性检查 ──────────────────────────────────────────────────────
+# ─── 草稿编辑：属性增删改 ────────────────────────────────────────────
 
+def _get_draft_entity(
+    version_id: str, version_entity_id: str, db: Session,
+) -> OntologyVersionEntity:
+    v = _get_version(version_id, db)
+    if v.status != "draft":
+        raise HTTPException(400, "只有草稿状态的版本可以编辑")
+    ve = db.query(OntologyVersionEntity).filter(
+        OntologyVersionEntity.id == version_entity_id,
+        OntologyVersionEntity.version_id == v.id,
+    ).first()
+    if not ve:
+        raise HTTPException(404, "该实体不在此版本中")
+    return ve
+
+
+@router.post("/versions/{version_id}/entities/{version_entity_id}/attributes")
+def add_attribute(
+    version_id: str,
+    version_entity_id: str,
+    req: AddAttributeRequest,
+    db: Session = Depends(get_db),
+):
+    ve = _get_draft_entity(version_id, version_entity_id, db)
+    dup = db.query(OntologyVersionAttribute).filter(
+        OntologyVersionAttribute.version_entity_id == ve.id,
+        OntologyVersionAttribute.name == req.name,
+    ).first()
+    if dup:
+        raise HTTPException(400, f"属性名已存在：{req.name}")
+
+    va = OntologyVersionAttribute(
+        version_entity_id=ve.id,
+        # 草稿新增的属性没有对应的源属性
+        source_attribute_id=None,
+        name=req.name,
+        type=req.type,
+        description=req.description or "",
+        required=req.required,
+        example=req.example,
+        source_table=req.source_table,
+        source_field=req.source_field,
+        data_status=req.data_status or "未确认来源",
+    )
+    db.add(va)
+    db.commit()
+    db.refresh(va)
+    return {"id": va.id, "name": va.name, "type": va.type}
+
+
+@router.put("/versions/{version_id}/entities/{version_entity_id}/attributes/{attribute_id}")
+def update_attribute(
+    version_id: str,
+    version_entity_id: str,
+    attribute_id: str,
+    req: UpdateAttributeRequest,
+    db: Session = Depends(get_db),
+):
+    ve = _get_draft_entity(version_id, version_entity_id, db)
+    va = db.query(OntologyVersionAttribute).filter(
+        OntologyVersionAttribute.id == attribute_id,
+        OntologyVersionAttribute.version_entity_id == ve.id,
+    ).first()
+    if not va:
+        raise HTTPException(404, "属性不存在")
+
+    # exclude_unset：没传的字段不动，避免把 description 之类冲成 None
+    for k, val in req.model_dump(exclude_unset=True).items():
+        if val is not None:
+            setattr(va, k, val)
+    db.commit()
+    db.refresh(va)
+    return {"id": va.id, "name": va.name, "type": va.type, "required": va.required}
+
+
+@router.delete("/versions/{version_id}/entities/{version_entity_id}/attributes/{attribute_id}")
+def remove_attribute(
+    version_id: str,
+    version_entity_id: str,
+    attribute_id: str,
+    db: Session = Depends(get_db),
+):
+    ve = _get_draft_entity(version_id, version_entity_id, db)
+    va = db.query(OntologyVersionAttribute).filter(
+        OntologyVersionAttribute.id == attribute_id,
+        OntologyVersionAttribute.version_entity_id == ve.id,
+    ).first()
+    if not va:
+        raise HTTPException(404, "属性不存在")
+    db.delete(va)
+    db.commit()
+    return {"message": "属性已移除"}
+
+
+# ─── 结构 diff 与影响面 ─────────────────────────────────────────────
+
+@router.get("/versions/{version_id}/diff")
+def version_diff(
+    version_id: str,
+    against: str | None = None,
+    db: Session = Depends(get_db),
+):
+    """比较该版本与基线版本（默认当前生效版本）的结构差异。
+
+    比 impact 更基础：只回答"改了什么"，不回答"影响谁"。
+    """
+    from app.services.version_diff import compare_versions
+
+    try:
+        return compare_versions(db, version_id, against)
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from None
+
+
+# ─── 一致性检查 ──────────────────────────────────────────────────────
 @router.get("/versions/{version_id}/check")
 def consistency_check(version_id: str, db: Session = Depends(get_db)):
     v = _get_version(version_id, db)
@@ -251,47 +392,37 @@ def consistency_check(version_id: str, db: Session = Depends(get_db)):
 # ─── 影响面预览 ──────────────────────────────────────────────────────
 
 @router.get("/versions/{version_id}/impact")
-def preview_impact(version_id: str, db: Session = Depends(get_db)):
-    """预览某版本发布后的影响面（不执行实际标记）"""
-    v = _get_version(version_id, db)
+def preview_impact(version_id: str, against: str | None = None, db: Session = Depends(get_db)):
+    """预览该版本发布后的影响面（不执行实际标记）。
 
-    old_active = db.query(OntologyVersion).filter(
-        OntologyVersion.is_active == True, OntologyVersion.id != v.id
-    ).first()
+    和旧实现的区别：旧版只比较"实体被删除/改名"，
+    所以「改了某个属性」这种改动**永远检测不到**，接口恒返回空。
+    现在走 `version_diff.compare_versions`：实体/属性/关系三层 diff，
+    并且对每条变更去平台各表里找真实依赖（指标绑定/动作/规则/函数/
+    语义约束/血缘/场景/智能体）。
+    """
+    from app.services.version_diff import compare_versions
 
-    old_entities = []
-    if old_active:
-        old_ve = db.query(OntologyVersionEntity).filter(
-            OntologyVersionEntity.version_id == old_active.id
-        ).all()
-        old_entities = [
-            {"source_entity_id": ve.source_entity_id, "name": ve.name}
-            for ve in old_ve
-        ]
+    try:
+        result = compare_versions(db, version_id, against)
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from None
 
-    new_entities = [
-        {"source_entity_id": ve.source_entity_id, "name": ve.name}
-        for ve in v.entities
-    ]
-
-    changes = compute_breaking_changes(old_entities, new_entities)
-    if not changes:
-        return {"breaking_changes": [], "affected_scenes": [], "affected_agents": []}
-
-    scenes = db.query(AipScene).filter(AipScene.ontology_bindings.isnot(None)).all()
-    scene_dicts = [{"id": s.id, "ontology_bindings": s.ontology_bindings, "name": s.name} for s in scenes]
-    affected_scene_ids = set(find_affected_scenes(scene_dicts, changes))
-    affected_scenes_info = [{"id": s.id, "name": s.name} for s in scenes if s.id in affected_scene_ids]
-
-    agents = db.query(Agent).filter(Agent.entity_ids.isnot(None)).all()
-    agent_dicts = [{"id": a.id, "entity_ids": a.entity_ids, "name": a.name} for a in agents]
-    affected_agent_ids = set(find_affected_agents(agent_dicts, changes))
-    affected_agents_info = [{"id": a.id, "name": a.name} for a in agents if a.id in affected_agent_ids]
-
+    deps = result["dependents"]
     return {
-        "breaking_changes": changes,
-        "affected_scenes": affected_scenes_info,
-        "affected_agents": affected_agents_info,
+        "version": result["version"],
+        "baseline": result["baseline"],
+        "changes": result["changes"],
+        "breaking_changes": [c for c in result["changes"] if c.get("breaking")],
+        "breakingCount": result["breakingCount"],
+        # 该版本自己就是生效版本时没有可比基线，前端要显示"已生效"而不是"全部新增"
+        "noBaseline": result.get("noBaseline", False),
+        "note": result.get("note"),
+        "summary": result["summary"],
+        "dependents": deps,
+        # 兼容旧字段：前端/脚本可能还在读这两个
+        "affected_scenes": deps["scenes"],
+        "affected_agents": deps["agents"],
     }
 
 
@@ -317,6 +448,15 @@ def submit_for_approval(version_id: str, db: Session = Depends(get_db)):
 
 @router.post("/versions/{version_id}/approve")
 def approve_version(version_id: str, db: Session = Depends(get_db), user: User | None = Depends(get_current_user)):
+    """审批通过 = **把该版本快照应用到实际对象**，然后置为生效版本。
+
+    原来的实现只改状态，实际对象表一个字节没动 ——
+    于是"发布一个版本"和"什么都没发生"是等价的，
+    "回滚到上一版"也只是多一条记录。这里补上真正生效的那一步。
+
+    回滚版本同样走这里：rollback 接口已经把目标版本的内容复制进新版本，
+    所以 apply 之后实际对象就回到了被回滚版本的状态。
+    """
     v = _get_version(version_id, db)
     if v.status != "pending_approval":
         raise HTTPException(400, "只有待审批状态可以通过")
@@ -325,6 +465,12 @@ def approve_version(version_id: str, db: Session = Depends(get_db), user: User |
         OntologyVersion.is_active == True, OntologyVersion.id != v.id
     ).first()
 
+    # 1) 先把快照写回实际对象（这一步才让"发布"有意义）
+    from app.services.version_apply import apply_snapshot_to_live
+
+    apply_report = apply_snapshot_to_live(db, v)
+
+    # 2) 再改版本状态
     db.query(OntologyVersion).filter(OntologyVersion.is_active == True).update({"is_active": False})
     v.status = "published"
     v.is_active = True
@@ -344,10 +490,27 @@ def approve_version(version_id: str, db: Session = Depends(get_db), user: User |
 
     db.commit()
     return {
-        "message": f"版本 v{v.version_number} 已发布",
+        "message": f"版本 v{v.version_number} 已发布并生效",
         "status": "published",
+        "rollbackFrom": v.rollback_from,
+        "applied": apply_report,
         "impact": impact,
     }
+
+
+@router.get("/versions/{version_id}/apply-preview")
+def preview_apply_version(version_id: str, db: Session = Depends(get_db)):
+    """审批前看清"点通过会改什么、影响谁"，不落库。
+
+    这是版本系统的安全阀：先看 diff + 影响面 + 会改多少条实际数据，
+    再决定要不要通过。
+    """
+    from app.services.version_apply import preview_apply
+
+    try:
+        return preview_apply(db, _get_version(version_id, db))
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from None
 
 
 @router.post("/versions/{version_id}/reject")
@@ -520,11 +683,14 @@ def _version_detail(v: OntologyVersion, db: Session) -> dict:
         OntologyVersionRelation.version_id == v.id
     ).all()
 
+    # 实际表里已存在的属性 id：用来区分"快照里已有的属性"和"待新建的属性"
+    existing_attr_ids = {x[0] for x in db.query(EntityAttribute.id).all()}
+
     entity_list = []
     for ve in entities:
         attrs = db.query(OntologyVersionAttribute).filter(
             OntologyVersionAttribute.version_entity_id == ve.id
-        ).all()
+        ).order_by(OntologyVersionAttribute.name).all()
         total = len(attrs)
         mapped = sum(1 for a in attrs if a.source_table and a.source_field)
         entity_list.append({
@@ -537,6 +703,22 @@ def _version_detail(v: OntologyVersion, db: Session) -> dict:
             "attribute_count": total,
             "mapped_count": mapped,
             "readiness": _check_readiness_for_version_entity(ve),
+            # 属性明细必须给出来：前端要据这些 id 调 PUT/DELETE 编辑草稿。
+            # 原来只给 attribute_count，等于"能看到有几个属性，但改不了任何一个"。
+            "attributes": [{
+                "id": a.id,
+                "source_attribute_id": a.source_attribute_id,
+                # 该属性在实际表里尚不存在（自动发现 / 草稿新增）→ 前端显示"新增"
+                "is_new": a.source_attribute_id not in existing_attr_ids,
+                "name": a.name,
+                "type": a.type,
+                "description": a.description or "",
+                "required": bool(a.required),
+                "example": a.example,
+                "source_table": a.source_table,
+                "source_field": a.source_field,
+                "data_status": a.data_status,
+            } for a in attrs],
         })
 
     relation_list = [{
@@ -584,11 +766,27 @@ def _check_readiness_for_version_entity(ve: OntologyVersionEntity) -> dict:
 
 
 def _sync_relations(v: OntologyVersion, db: Session):
+    """把当前版本实体之间的关系冻结进 `ontology_version_relations`。
+
+    注意：**必须直接查 `OntologyVersionEntity`，不能用 `v.entities`。**
+
+    `add_entities` 里先用 `v.entities` 算过已有集合（此时集合被加载为空），
+    之后新增的 `OntologyVersionEntity` 只 `db.add()` 进 session，
+    SQLAlchemy 不会把它追加到**已经加载过**的 `v.entities` 集合里。
+    所以在这里读 `v.entities` 永远是空列表 → `source_ids` 为空 → 直接 return，
+    结果就是**每个已发布版本的关系快照都是 0 条**，回滚时关系全丢。
+
+    实测：发布 v1 后 ontology_version_entities=14、_attributes=92、
+    _relations=0，而库里有 7 条关系且两端都在 14 个实体之内。
+    """
     db.query(OntologyVersionRelation).filter(
         OntologyVersionRelation.version_id == v.id
     ).delete()
 
-    source_id_to_ve = {ve.source_entity_id: ve for ve in v.entities}
+    version_entities = db.query(OntologyVersionEntity).filter(
+        OntologyVersionEntity.version_id == v.id
+    ).all()
+    source_id_to_ve = {ve.source_entity_id: ve for ve in version_entities}
     source_ids = set(source_id_to_ve.keys())
 
     if not source_ids:

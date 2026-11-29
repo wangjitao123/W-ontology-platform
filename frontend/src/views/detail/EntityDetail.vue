@@ -282,6 +282,7 @@
                       <span v-if="fieldAttrMap[col]" class="instance-col-attr">{{ fieldAttrMap[col] }}</span>
                     </div>
                   </th>
+                  <th class="instance-col-rel">关联</th>
                 </tr>
               </thead>
               <tbody>
@@ -289,9 +290,44 @@
                   <td v-for="(col, ci) in instancePreview.columns" :key="col">
                     <span class="instance-cell">{{ row[ci] ?? '—' }}</span>
                   </td>
+                  <td class="instance-col-rel">
+                    <button
+                      class="neighbor-btn"
+                      :class="{ 'neighbor-btn--active': neighborFor === rowPrimaryKey(row) }"
+                      @click="toggleNeighbors(row)"
+                    >
+                      {{ neighborFor === rowPrimaryKey(row) ? '收起' : '查看' }}
+                    </button>
+                  </td>
                 </tr>
               </tbody>
             </table>
+          </div>
+
+          <!-- 关联实例面板（A2）：按 relation.join_keys 遍历出的一跳邻居 -->
+          <div v-if="neighborLoading" class="instance-loading">
+            <span class="text-caption">查询关联实例...</span>
+          </div>
+          <div v-else-if="neighborData" class="neighbor-panel">
+            <div class="neighbor-panel__head">
+              <strong>{{ neighborData.node?.objectTypeDisplay }} · {{ neighborData.node?.title }}</strong>
+              <span class="neighbor-panel__count">关联 {{ neighborData.neighbors.length }} 个实例</span>
+            </div>
+            <p v-if="!neighborData.neighbors.length" class="neighbor-panel__empty">
+              该实例暂无关联（对应关系未声明 join key，或没有匹配行）
+            </p>
+            <ul v-else class="neighbor-list">
+              <li v-for="n in neighborData.neighbors" :key="n.id" class="neighbor-item">
+                <span class="neighbor-item__type">{{ n.objectTypeDisplay }}</span>
+                <span class="neighbor-item__title">{{ n.title }}</span>
+                <code class="neighbor-item__id">{{ n.id }}</code>
+              </li>
+            </ul>
+            <div v-if="neighborData.links.length" class="neighbor-links">
+              <div v-for="l in neighborData.links" :key="l.id" class="neighbor-link">
+                {{ l.label }}：{{ l.source }} → {{ l.target }}
+              </div>
+            </div>
           </div>
 
           <!-- 分页 -->
@@ -396,6 +432,7 @@ import { entityApi } from '../../api/ontology'
 import { resolutionApi } from '../../api/resolution'
 import { get } from '../../api/client'
 import type { SourceDataPreview, SourceField } from '../../api/resolution'
+import { studioApi, type StudioInstanceNeighbors } from '../../api/studio'
 
 const route = useRoute()
 const router = useRouter()
@@ -608,6 +645,46 @@ const instancePreview = ref<SourceDataPreview | null>(null)
 const instanceFields = ref<SourceField[]>([])
 const instanceLoading = ref(false)
 const instancePage = ref(1)
+
+// ── 关联实例（A2）：点一行看它的一跳邻居 ──────────────────
+const neighborLoading = ref(false)
+const neighborFor = ref<string | null>(null)
+const neighborData = ref<StudioInstanceNeighbors | null>(null)
+
+const primaryKeyName = computed<string>(() => {
+  const cfg = (detail.value as any)?.config_json
+  if (cfg?.primary_key) return String(cfg.primary_key)
+  const attrs = (detail.value as any)?.attributes ?? []
+  const bySuffix = attrs.find((a: any) => a.required && String(a.name).endsWith('_id'))
+  return bySuffix?.name ?? attrs[0]?.name ?? ''
+})
+
+function rowPrimaryKey(row: (string | number | null)[]): string | null {
+  const cols = instancePreview.value?.columns ?? []
+  const idx = cols.indexOf(primaryKeyName.value)
+  if (idx < 0) return null
+  const v = row[idx]
+  return v === null || v === undefined ? null : String(v)
+}
+
+async function toggleNeighbors(row: (string | number | null)[]) {
+  const pk = rowPrimaryKey(row)
+  if (!pk) return
+  if (neighborFor.value === pk) {
+    neighborFor.value = null
+    neighborData.value = null
+    return
+  }
+  neighborFor.value = pk
+  neighborLoading.value = true
+  try {
+    neighborData.value = await studioApi.instanceNeighbors(entity.value.name, pk)
+  } catch {
+    neighborData.value = null
+  } finally {
+    neighborLoading.value = false
+  }
+}
 
 async function loadInstances() {
   if (!entityId.value) return
@@ -1029,4 +1106,32 @@ watch(activeTab, (tab) => {
 .modal-dialog__list { margin: 0 0 16px; padding-left: 20px; font-size: 12px; color: var(--neutral-500); }
 .modal-dialog__list li { margin-bottom: 4px; }
 .modal-dialog__actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* ── 关联实例（A2）── */
+.instance-col-rel { width: 76px; text-align: center; white-space: nowrap; }
+.neighbor-btn {
+  padding: 3px 10px; border-radius: var(--radius-md);
+  border: 1px solid var(--neutral-300); background: #fff;
+  font-size: 12px; color: var(--neutral-700); cursor: pointer;
+}
+.neighbor-btn:hover { border-color: var(--semantic-500); color: var(--semantic-500); }
+.neighbor-btn--active { border-color: var(--semantic-500); color: var(--semantic-500); background: rgba(59,130,246,0.08); }
+.neighbor-panel {
+  margin-top: 12px; padding: 12px 14px;
+  border: 1px solid var(--neutral-200); border-radius: var(--radius-md);
+  background: #fafafa;
+}
+.neighbor-panel__head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; font-size: 13px; }
+.neighbor-panel__count { color: var(--neutral-500); font-size: 12px; }
+.neighbor-panel__empty { margin: 0; font-size: 12px; color: var(--neutral-500); }
+.neighbor-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.neighbor-item { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.neighbor-item__type {
+  flex: 0 0 auto; padding: 1px 6px; border-radius: 4px;
+  background: rgba(59,130,246,0.12); color: #2563eb;
+}
+.neighbor-item__title { color: var(--neutral-800); }
+.neighbor-item__id { color: var(--neutral-400); font-size: 11px; }
+.neighbor-links { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--neutral-200); }
+.neighbor-link { font-size: 11px; color: var(--neutral-500); line-height: 1.7; }
 </style>

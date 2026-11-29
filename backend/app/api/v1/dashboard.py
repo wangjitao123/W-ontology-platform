@@ -123,7 +123,7 @@ class DashboardRepository:
                 for r in top_rules
             ],
             "datasources": [
-                {"id": d.id, "name": d.name, "type": d.type, "status": d.status}
+                {"id": d.id, "name": d.name, "type": d.kind, "status": d.status}
                 for d in datasources
             ],
             "recent_activities": [

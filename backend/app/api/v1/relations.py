@@ -27,6 +27,7 @@ def list_relations(entity_id: str | None = None, db: Session = Depends(get_db)):
             to_entity_name=repo.get_entity_name(r.to_entity_id),
             name=r.name, rel_type=r.rel_type,
             cardinality=r.cardinality, description=r.description,
+            join_keys=r.join_keys or [],
         ))
     return result
 
@@ -46,6 +47,7 @@ def create_relation(
     rel = EntityRelation(
         id=gen_uuid(), from_entity_id=data.from_entity_id, to_entity_id=data.to_entity_id,
         name=data.name, rel_type=data.rel_type, cardinality=data.cardinality, description=data.description,
+        join_keys=[jk.model_dump() for jk in data.join_keys],
     )
     repo.create(rel)
     write_audit(
@@ -57,6 +59,7 @@ def create_relation(
         id=rel.id, from_entity_id=rel.from_entity_id, from_entity_name=f_name,
         to_entity_id=rel.to_entity_id, to_entity_name=t_name,
         name=rel.name, rel_type=rel.rel_type, cardinality=rel.cardinality, description=rel.description,
+        join_keys=rel.join_keys or [],
     )
 
 

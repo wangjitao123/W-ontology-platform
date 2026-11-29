@@ -16,6 +16,23 @@
         </button>
       </div>
 
+      <!-- 对象名册同步状态
+           这份对象清单是从 Doris 抽出来的（只存主键 + 映射过的属性），
+           后端每 10 分钟自动刷一次。放这里是为了让人一眼知道
+           "我看到的对象列表是不是新的"——原来这件事靠一个假的
+           「数据管道」页面表达，那个页面没有实现，菜单已删。 -->
+      <div v-if="indexStats" class="explorer__sync">
+        <span class="explorer__sync-dot" :class="`is-${syncState.level}`"></span>
+        <span>
+          对象名册 {{ indexStats.objectTypes.length }} 类 ·
+          {{ indexStats.totalRows.toLocaleString() }} 条
+        </span>
+        <span class="explorer__sync-time">同步于 {{ syncTime }}</span>
+        <span v-if="syncState.problems.length" class="explorer__sync-warn">
+          {{ syncState.problems.join('；') }}
+        </span>
+      </div>
+
       <div v-if="store.loading && totalEntities === 0" class="explorer__panel-loading">
         <div class="spinner"></div>
       </div>
@@ -353,6 +370,7 @@ import ModalDialog from '../../components/common/ModalDialog.vue'
 import { relationApi } from '../../api/relations'
 import { entityApi } from '../../api/ontology'
 import { useToast } from '../../composables/useToast'
+import { get } from '../../api/client'
 import { useOntologyStore } from '../../store/ontology'
 
 const router = useRouter()
@@ -376,8 +394,61 @@ const relForm = reactive({
   cardinality: '1:N',
 })
 
+// ── 对象名册同步状态 ──────────────────────────────────
+// 数据来自 GET /studio/index/stats（后端真实记录，不是模拟）。
+// 三种情况要能一眼看出来：
+//   ok        正常
+//   truncated 该类型到了 3 万行上限被截断（浏览时看不全）
+//   error     上次同步失败
+interface IndexStats {
+  totalRows: number
+  objectTypes: Array<{
+    objectTypeId: string
+    status: string
+    rowCount: number
+    table: string
+    syncedAt: string | null
+    error: string | null
+  }>
+}
+const indexStats = ref<IndexStats | null>(null)
+
+const syncTime = computed(() => {
+  const rows = indexStats.value?.objectTypes || []
+  const stamps = rows.map(r => r.syncedAt).filter(Boolean) as string[]
+  if (!stamps.length) return '未知'
+  const latest = stamps.sort().slice(-1)[0]
+  // 后端返回的是 UTC 无时区标记的 ISO 串，转成本地时间显示
+  const d = new Date(latest.endsWith('Z') ? latest : latest + 'Z')
+  if (Number.isNaN(d.getTime())) return latest.slice(11, 19)
+  return d.toLocaleString('zh-CN', { hour12: false }).replace(/\//g, '-')
+})
+
+const syncState = computed(() => {
+  const rows = indexStats.value?.objectTypes || []
+  const problems: string[] = []
+  const truncated = rows.filter(r => r.status === 'truncated')
+  const failed = rows.filter(r => r.status === 'error')
+  if (truncated.length) {
+    problems.push(`${truncated.map(t => t.objectTypeId).join('、')} 到 3 万行上限被截断`)
+  }
+  if (failed.length) {
+    problems.push(`${failed.map(f => f.objectTypeId).join('、')} 同步失败`)
+  }
+  const level = failed.length ? 'error' : truncated.length ? 'warn' : 'ok'
+  return { level, problems }
+})
+
+async function loadIndexStats() {
+  try {
+    indexStats.value = await get<IndexStats>('/studio/index/stats')
+  } catch {
+    indexStats.value = null // 拿不到就不显示，不打扰页面
+  }
+}
 onMounted(() => {
   store.fetchEntities()
+  loadIndexStats()
 })
 
 const allEntities = computed<Entity[]>(() =>
@@ -1381,4 +1452,29 @@ async function handleDeleteAttribute(id: string, name: string) {
     grid-template-columns: 1fr;
   }
 }
+/* 对象名册同步状态条 */
+.explorer__sync {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: var(--neutral-50);
+  font-size: 11.5px;
+  color: var(--neutral-600);
+  line-height: 1.5;
+}
+.explorer__sync-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.explorer__sync-dot.is-ok { background: #12b886; }
+.explorer__sync-dot.is-warn { background: #f59f00; }
+.explorer__sync-dot.is-error { background: #fa5252; }
+.explorer__sync-time { color: var(--neutral-400); }
+.explorer__sync-warn { color: #b45309; }
 </style>

@@ -270,7 +270,16 @@ class AssetService:
             base_id = (asset.locator or {}).get("base_asset_id")
             base = self.repo.get_by_id(base_id) if base_id else None
             if not base or base.kind != "table":
-                raise ValueError("sql_view 缺少有效 base_asset_id")
+                # 这类资产是「对象视图」：对象类型在资产目录里的挂靠点，
+                # 自己没有 SQL，数据来自对象类型 config_json.source_sql
+                # （多张源表 UNION）。所以无法同步列结构——说清楚，别甩术语。
+                deps = (asset.locator or {}).get("dependencies") or []
+                raise ValueError(
+                    f"「{asset.name}」是对象视图，没有自己的 SQL，无法同步 Schema。"
+                    f"它的数据由对象类型上的 source_sql 从 {len(deps)} 张源表抽取"
+                    f"（{'、'.join(str(d) for d in deps[:3])}{'…' if len(deps) > 3 else ''}），"
+                    "字段定义请看本体里的对象属性。"
+                )
             sample_sql = f"SELECT * FROM ({(asset.locator or {}).get('sql','')}) AS _v WHERE 1=0"
             placeholders = (asset.locator or {}).get("required_params") or []
             params = {p: None for p in placeholders}

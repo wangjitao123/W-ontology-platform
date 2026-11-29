@@ -321,12 +321,18 @@ from app.api.v1.business_documents import router as business_documents_router
 from app.api.v1.ontology_api import router as ontology_api_router
 from app.api.v1.osdk import router as osdk_router
 from app.api.v1.ontology_publish import router as ontology_publish_router
+from app.api.v1.discovery import router as discovery_router
 from app.api.v1.traces import router as traces_router
 from app.api.v1.evals import router as evals_router
 from app.api.v1.actions import router as actions_router
 from app.api.v1.functions import router as functions_router
 from app.api.v1.monitor import router as monitor_router
 from app.api.v1.studio import router as studio_router
+from app.api.v1.object_sets import router as object_sets_router
+from app.api.v1.notifications import router as notifications_router
+from app.api.v1.metrics import router as metrics_router
+from app.api.v1.ask import router as ask_router
+from app.api.v1.semantics import router as semantics_router
 from app.api.v1.pipelines import router as pipelines_router, start_worker as start_pipeline_worker
 from app.api.v1.aip_scenes import router as aip_scenes_router
 from app.api.v1.aip_executions import router as aip_executions_router
@@ -357,6 +363,16 @@ async def lifespan(app: FastAPI):
     # 启动：建表 + 初始化管理员
     Base.metadata.create_all(bind=engine)
     ensure_legacy_schema_compat(engine)
+
+    # 语义层列（别名/粒度/聚合语义/关系语义类型）：create_all 只建新表不加列
+    try:
+        from app.services.semantic_migration import ensure_semantic_columns
+
+        added = ensure_semantic_columns(engine)
+        if added:
+            logger.info("语义层迁移完成: %s", added)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("语义层迁移失败: %s", e)
 
     # 迁移：schema_json → config_json 列重命名
     with engine.connect() as conn:
@@ -578,8 +594,14 @@ async def lifespan(app: FastAPI):
     db = SessionLocal()
     try:
         seed_admin(db)
-        _seed_agents(db)
-        _seed_skills(db)
+        # 电信行业演示数据（智能体 + 技能）默认不再自动种。
+        # 原来这两个函数是"表空就补"，所以删掉之后一重启又回来。
+        # 需要恢复演示数据时把 SEED_DEMO_DATA 设成 true 再启动一次。
+        from app.config import settings as _settings
+
+        if getattr(_settings, "SEED_DEMO_DATA", False):
+            _seed_agents(db)
+            _seed_skills(db)
         _seed_aip_scenes(db)
         _seed_system_config(db)
     finally:
@@ -645,6 +667,31 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"监控采集器启动失败: {e}")
 
+    # 启动对象索引定时同步（索引过期会导致对象浏览看到旧数据）
+    try:
+        from app.services.data_plane.object_index_scheduler import (
+            start_object_index_scheduler,
+        )
+        start_object_index_scheduler()
+    except Exception as e:
+        logger.warning(f"对象索引定时同步启动失败: {e}")
+
+    # 对象存储预热：配了 OBJECT_STORE_URL 就在这里把连接池和表建好。
+    # 不预热的话，第一次同步才发现连不上，错误会混在同步失败里看不清。
+    try:
+        from app.services.object_store import get_object_store
+
+        store = get_object_store()
+        if store is None:
+            logger.info("对象存储: 未启用（退回 SQLite 索引）")
+        else:
+            h = store.health()
+            logger.info(
+                "对象存储: Postgres 就绪 rows=%s (%s)", h.get("rows"), h.get("url"),
+            )
+    except Exception as e:
+        logger.error(f"对象存储预热失败: {e}")
+
     yield
 
 
@@ -686,12 +733,18 @@ app.include_router(ai_ontology_router, prefix="/api/v1")
 app.include_router(ontology_api_router, prefix="/api/v1")
 app.include_router(osdk_router, prefix="/api/v1")
 app.include_router(ontology_publish_router, prefix="/api/v1")
+app.include_router(discovery_router, prefix="/api/v1")
 app.include_router(traces_router, prefix="/api/v1")
 app.include_router(evals_router, prefix="/api/v1")
 app.include_router(actions_router, prefix="/api/v1")
 app.include_router(functions_router, prefix="/api/v1")
 app.include_router(monitor_router, prefix="/api/v1")
 app.include_router(studio_router, prefix="/api/v1")
+app.include_router(object_sets_router, prefix="/api/v1")
+app.include_router(notifications_router, prefix="/api/v1")
+app.include_router(metrics_router, prefix="/api/v1")
+app.include_router(ask_router, prefix="/api/v1")
+app.include_router(semantics_router, prefix="/api/v1")
 app.include_router(pipelines_router, prefix="/api/v1")
 app.include_router(aip_scenes_router, prefix="/api/v1")
 app.include_router(aip_executions_router, prefix="/api/v1")

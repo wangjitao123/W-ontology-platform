@@ -26,6 +26,9 @@ from app.models.asset_usage import AssetUsage
 from app.models.execution_log import ExecutionLog
 from app.models.lineage_edge import LineageEdge
 from app.models.object_binding import ObjectBinding
+from app.models.object_index import ObjectIndexEntry, ObjectIndexSyncState
+from app.models.notification import ActionNotification
+from app.models.object_metric_binding import ObjectMetricBinding
 from app.models.quality_metric import QualityMetric
 from app.models.quality_rule import QualityRule, HealthStatus
 from app.models.monitor import ServiceMetric, LLMCallRecord, Alert
@@ -48,8 +51,15 @@ __all__ = [
     # Data Plane
     "Connection", "Asset", "AssetUsage", "ExecutionLog",
     "LineageEdge", "ObjectBinding", "QualityMetric",
+    "ObjectIndexEntry", "ObjectIndexSyncState",
+    "ActionNotification",
+    "ObjectMetricBinding",
     "QualityRule", "HealthStatus",
     "ServiceMetric", "LLMCallRecord", "Alert",
     # Skill Generation Platform
     "Skill", "SkillVersion", "SkillTool",
 ]
+
+# 语义层（约束 / 证据）
+from app.models.semantic import SemanticConstraint, SemanticEvidence
+from app.models.metric_definition import MetricDefinition

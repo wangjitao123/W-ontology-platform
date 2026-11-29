@@ -42,7 +42,8 @@ async def _check_http(url: str, timeout: float = 3.0) -> tuple[str, float | None
         return "unhealthy", None
 
 
-async def _check_db() -> tuple[str, float | None]:
+def _check_db() -> tuple[str, float | None]:
+    """同步阻塞检查 —— 必须由调用方用 asyncio.to_thread 包起来。"""
     from sqlalchemy import text
     db = SessionLocal()
     try:
@@ -56,30 +57,51 @@ async def _check_db() -> tuple[str, float | None]:
         db.close()
 
 
-async def _check_neo4j() -> tuple[str, float | None]:
+def _check_neo4j() -> tuple[str, float | None]:
+    """同步阻塞检查 —— 必须由调用方用 asyncio.to_thread 包起来。
+
+    显式给连接/取会话设短超时：Neo4j 没部署时默认超时会让这个检查挂几十秒。
+    """
     try:
         from app.config import settings
         from neo4j import GraphDatabase
-        driver = GraphDatabase.driver(settings.NEO4J_URI, auth=(settings.NEO4J_USER, settings.NEO4J_PASSWORD))
+        driver = GraphDatabase.driver(
+            settings.NEO4J_URI,
+            auth=(settings.NEO4J_USER, settings.NEO4J_PASSWORD),
+            connection_timeout=2,
+            connection_acquisition_timeout=2,
+        )
         start = time.monotonic()
-        with driver.session() as session:
-            session.run("RETURN 1")
+        try:
+            with driver.session() as session:
+                session.run("RETURN 1")
+        finally:
+            driver.close()
         elapsed = (time.monotonic() - start) * 1000
-        driver.close()
         return "healthy", round(elapsed, 1)
     except Exception:
         return "unhealthy", None
 
 
-async def _check_minio() -> tuple[str, float | None]:
+def _check_minio() -> tuple[str, float | None]:
+    """同步阻塞检查 —— 必须由调用方用 asyncio.to_thread 包起来。
+
+    boto3 默认 connect/read 各 60s 且会重试 4 次；MinIO 不可达时单次调用能挂几分钟，
+    所以这里显式压到 2s 且不重试。
+    """
     try:
         import boto3
+        from botocore.config import Config
         from app.config import settings
         client = boto3.client(
             "s3",
             endpoint_url=settings.MINIO_ENDPOINT,
             aws_access_key_id=settings.MINIO_ACCESS_KEY,
             aws_secret_access_key=settings.MINIO_SECRET_KEY,
+            config=Config(
+                connect_timeout=2, read_timeout=2,
+                retries={"max_attempts": 1},
+            ),
         )
         start = time.monotonic()
         client.head_bucket(Bucket=settings.MINIO_BUCKET)
@@ -89,11 +111,14 @@ async def _check_minio() -> tuple[str, float | None]:
         return "unhealthy", None
 
 
-async def _check_redis() -> tuple[str, float | None]:
+def _check_redis() -> tuple[str, float | None]:
+    """同步阻塞检查 —— 必须由调用方用 asyncio.to_thread 包起来。"""
     try:
         import redis
         from app.config import settings
-        r = redis.from_url(settings.REDIS_URL, socket_timeout=3)
+        r = redis.from_url(
+            settings.REDIS_URL, socket_timeout=2, socket_connect_timeout=2
+        )
         start = time.monotonic()
         r.ping()
         elapsed = (time.monotonic() - start) * 1000
@@ -109,13 +134,14 @@ async def _check_service(svc: dict) -> tuple[str, str, float | None]:
         if check == "http":
             status, ms = await _check_http(svc["url"])
         elif check == "db":
-            status, ms = await _check_db()
+            # 阻塞检查一律丢线程：跑在事件循环里会把整个服务冻结
+            status, ms = await asyncio.to_thread(_check_db)
         elif check == "neo4j":
-            status, ms = await _check_neo4j()
+            status, ms = await asyncio.to_thread(_check_neo4j)
         elif check == "minio":
-            status, ms = await _check_minio()
+            status, ms = await asyncio.to_thread(_check_minio)
         elif check == "redis":
-            status, ms = await _check_redis()
+            status, ms = await asyncio.to_thread(_check_redis)
         else:
             status, ms = "healthy", None
     except Exception:
@@ -123,13 +149,24 @@ async def _check_service(svc: dict) -> tuple[str, str, float | None]:
     return name, status, ms
 
 
+def _sample_host() -> tuple[float, float, float]:
+    """采样主机 cpu/内存/磁盘 —— 同步阻塞，必须由 asyncio.to_thread 调用。
+
+    `psutil.cpu_percent(interval=0.1)` 会真的 sleep 100ms；直接放在协程里
+    等于每轮冻结事件循环 100ms。
+    """
+    cpu = psutil.cpu_percent(interval=0.1)
+    mem = psutil.virtual_memory()
+    disk = shutil.disk_usage("/")
+    disk_pct = round(disk.used / disk.total * 100, 1) if disk.total else 0
+    return cpu, mem.percent, disk_pct
+
+
 async def collect_service_metrics():
     while True:
         try:
-            cpu = psutil.cpu_percent(interval=0.1)
-            mem = psutil.virtual_memory()
-            disk = shutil.disk_usage("/")
-            disk_pct = round(disk.used / disk.total * 100, 1) if disk.total else 0
+            # 阻塞采样丢线程，避免冻结事件循环
+            cpu, mem_pct, disk_pct = await asyncio.to_thread(_sample_host)
 
             db = SessionLocal()
             repo = MonitorRepository(db)
@@ -138,7 +175,7 @@ async def collect_service_metrics():
                     name, status, ms = await _check_service(svc)
                     repo.save_metric(
                         service_name=name, status=status, response_ms=ms,
-                        cpu_percent=cpu, memory_percent=mem.percent, disk_percent=disk_pct,
+                        cpu_percent=cpu, memory_percent=mem_pct, disk_percent=disk_pct,
                     )
                 logger.debug("Service metrics collected")
             finally:

@@ -75,9 +75,17 @@ class PostgreSQLConnector:
         cur = conn.cursor()
         cur.execute(sql)
         columns = [desc[0] for desc in cur.description] if cur.description else []
-        rows = [list(row) for row in cur.fetchall()]
+        # DML(UPDATE/INSERT/DELETE) 没有结果集：cur.description 为 None，
+        # 此时 fetchall() 会抛 "no results to fetch"。用 rowcount 表示影响行数。
+        if cur.description is None:
+            rows, affected = [], cur.rowcount
+        else:
+            rows, affected = [list(row) for row in cur.fetchall()], None
         cur.close()
-        return {"columns": columns, "rows": rows, "rowCount": len(rows)}
+        return {
+            "columns": columns, "rows": rows,
+            "rowCount": affected if affected is not None else len(rows),
+        }
 
     def execute_sql_with_params(self, conn: Any, sql: str, params: dict) -> dict:
         from app.connectors._param_style import to_pyformat
@@ -85,6 +93,13 @@ class PostgreSQLConnector:
         cur = conn.cursor()
         cur.execute(rendered, args)
         columns = [desc[0] for desc in cur.description] if cur.description else []
-        rows = [list(row) for row in cur.fetchall()]
+        # 同上：DML 没有结果集，不能 fetchall()
+        if cur.description is None:
+            rows, affected = [], cur.rowcount
+        else:
+            rows, affected = [list(row) for row in cur.fetchall()], None
         cur.close()
-        return {"columns": columns, "rows": rows, "rowCount": len(rows)}
+        return {
+            "columns": columns, "rows": rows,
+            "rowCount": affected if affected is not None else len(rows),
+        }

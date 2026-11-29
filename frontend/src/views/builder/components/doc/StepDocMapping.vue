@@ -172,11 +172,16 @@ async function startMapping() {
   loading.value = true
   errorMessage.value = ''
   progressMessage.value = '正在筛选候选表...'
+  let gotResult = false
 
   try {
+    const token = localStorage.getItem('token')
     const resp = await fetch('/api/v1/doc-builder/mapping', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
       body: JSON.stringify({ session_id: props.sessionId, ontology: props.ontology }),
     })
 
@@ -205,6 +210,7 @@ async function startMapping() {
             loading.value = false
             return
           } else if (evt.event === 'result') {
+            gotResult = true
             mappedOntology.value = evt.data
             candidateTables.value = evt.candidate_tables || []
             await fetchTableFields(candidateTables.value)
@@ -214,6 +220,11 @@ async function startMapping() {
     }
   } catch (e: any) {
     errorMessage.value = `请求失败: ${e.message}`
+  }
+
+  // 流在没有 result 的情况下结束（后端异常/断流）时，必须给出可见反馈，而不是一直转圈
+  if (!gotResult && !errorMessage.value) {
+    errorMessage.value = '映射服务未返回结果（连接中断或后端异常），请重试；若持续失败请查看后端日志'
   }
 
   loading.value = false

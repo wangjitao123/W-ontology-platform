@@ -1,6 +1,14 @@
-import { get } from './client'
+import { get, post } from './client'
 
-export type LineageNodeKind = 'asset' | 'object_type' | 'action' | 'rule'
+export type LineageNodeKind =
+  | 'asset'
+  | 'object_type'
+  | 'action'
+  | 'rule'
+  // 字段级（detail=full 才有）
+  | 'metric'
+  | 'column'
+  | 'attribute'
 
 export interface LineageNode {
   kind: LineageNodeKind
@@ -25,8 +33,15 @@ export interface LineageGraph {
 }
 
 export const lineageApi = {
-  overview() {
-    return get<LineageGraph>('/lineage/overview')
+  /** detail=coarse 只有 资产→对象→动作；full 追加字段级链路（指标→列→属性） */
+  overview(detail: 'coarse' | 'full' = 'coarse') {
+    return get<LineageGraph>('/lineage/overview?detail=' + detail)
+  },
+  rebuild(includeFields = true) {
+    return post<Record<string, unknown>>(
+      '/lineage/rebuild?include_fields=' + includeFields,
+      {},
+    )
   },
   forAsset(assetId: string, depth = 2) {
     return get<LineageGraph>(`/lineage?asset_id=${encodeURIComponent(assetId)}&depth=${depth}`)

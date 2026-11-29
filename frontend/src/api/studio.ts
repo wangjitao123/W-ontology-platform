@@ -76,6 +76,36 @@ export interface StudioHydration {
   backingSource: string
 }
 
+/** 实例层的单个对象实例。 */
+export interface StudioIndividual {
+  id: string
+  objectType: string
+  objectTypeDisplay: string
+  title: string
+  primaryKeyValue: string | null
+  properties: Record<string, string | null>
+}
+
+/** 实例之间的连线（由 relation.join_keys 解析而来）。 */
+export interface StudioInstanceLink {
+  id: string
+  linkType: string
+  label: string
+  source: string
+  target: string
+  sourceType: string
+  targetType: string
+}
+
+/** 单实例的一跳邻居。 */
+export interface StudioInstanceNeighbors {
+  nodeId: string
+  found: boolean
+  node: StudioIndividual | null
+  neighbors: StudioIndividual[]
+  links: StudioInstanceLink[]
+}
+
 export interface StudioABox {
   kind: 'abox'
   version: string
@@ -83,9 +113,12 @@ export interface StudioABox {
   meta: {
     individualCount: number
     linkCount: number
+    individualsReturned?: number
+    linksReturned?: number
     scenarios: string[]
   }
-  individuals: unknown[]
+  individuals: StudioIndividual[]
+  links: StudioInstanceLink[]
   hydration: StudioHydration[]
 }
 
@@ -164,6 +197,11 @@ export const studioApi = {
   stats: () => get<StudioStats>('/studio/stats'),
   events: (limit = 30) => get<StudioEventStream>(`/studio/events?limit=${limit}`),
   refreshCounts: () => post<{ refreshedAt: string; total: number; success: number; results: unknown[] }>('/studio/refresh-counts', {}),
+  // 单实例的一跳邻居（按 relation.join_keys 遍历）
+  instanceNeighbors: (objectType: string, instanceId: string) =>
+    get<StudioInstanceNeighbors>(
+      `/studio/instance/${encodeURIComponent(objectType)}/${encodeURIComponent(instanceId)}`,
+    ),
   narratorExplain: (req: {
     apiName: string; displayName: string; tier: number;
     instanceCount?: number; propCount?: number; relCount?: number;

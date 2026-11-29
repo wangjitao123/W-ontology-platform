@@ -204,13 +204,19 @@ def parse_json_ontology(data: dict, namespace: str, db: Session) -> ImportResult
             action = EntityAction(
                 entity_id=entity_id,
                 name=act.get("display_name", act["name"]),
-                type=act.get("trigger", "automatic"),
+                # 旧字段 `type`（automatic/manual）不在 EntityAction 上，传进去会 TypeError。
+                # 导入的动作没有可用的执行配置，默认落到 notification（无副作用），
+                # 由人工确认后再改成真正的 action_type。
+                category="domain",
+                action_type=act.get("action_type") or "notification",
+                description=act.get("description"),
                 status="active",
                 parameters_json=act.get("parameters"),
                 preconditions_json=act.get("preconditions"),
                 effects_json=act.get("effects"),
                 action_meta_json={
                     "action_name": act["name"],
+                    "trigger": act.get("trigger"),
                     "reasoning_mode": act.get("reasoning_mode"),
                     "permissions": act.get("permissions"),
                     "audit": act.get("audit"),

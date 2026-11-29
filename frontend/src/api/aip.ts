@@ -230,8 +230,62 @@ export const listDatasourcesAsResources = () => get<any[]>('/datasources')
 // ── 本体发布影响预览 & 陈旧确认 ────────────────────────────
 
 export const ontologyPublishApi = {
-  previewImpact: (versionId: string) =>
-    get<any>(`/ontology-publish/versions/${versionId}/impact`),
+  /** 影响面：改了什么 + 影响谁（实体/属性/关系三层 diff + 真实依赖） */
+  previewImpact: (versionId: string, against?: string) =>
+    get<any>(
+      `/ontology-publish/versions/${versionId}/impact` +
+        (against ? `?against=${encodeURIComponent(against)}` : ''),
+    ),
+
+  /** 只回答"改了什么"，不含影响面 */
+  diff: (versionId: string, against?: string) =>
+    get<any>(
+      `/ontology-publish/versions/${versionId}/diff` +
+        (against ? `?against=${encodeURIComponent(against)}` : ''),
+    ),
+
+  /** 审批前预览：点通过会改多少实际数据、影响谁 */
+  applyPreview: (versionId: string) =>
+    get<any>(`/ontology-publish/versions/${versionId}/apply-preview`),
+
+  // ── 草稿编辑（仅 draft 状态可用；已提交/已发布的版本必须冻结）──
+  addAttribute: (
+    versionId: string,
+    versionEntityId: string,
+    body: {
+      name: string
+      type?: string
+      description?: string
+      required?: boolean
+      source_table?: string | null
+      source_field?: string | null
+      data_status?: string
+    },
+  ) =>
+    post<any>(
+      `/ontology-publish/versions/${versionId}/entities/${versionEntityId}/attributes`,
+      body,
+    ),
+
+  updateAttribute: (
+    versionId: string,
+    versionEntityId: string,
+    attributeId: string,
+    body: Record<string, unknown>,
+  ) =>
+    put<any>(
+      `/ontology-publish/versions/${versionId}/entities/${versionEntityId}/attributes/${attributeId}`,
+      body,
+    ),
+
+  removeAttribute: (
+    versionId: string,
+    versionEntityId: string,
+    attributeId: string,
+  ) =>
+    del<any>(
+      `/ontology-publish/versions/${versionId}/entities/${versionEntityId}/attributes/${attributeId}`,
+    ),
 }
 
 export const sceneStaleApi = {

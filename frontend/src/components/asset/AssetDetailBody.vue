@@ -32,16 +32,43 @@
             <a-button size="small" :loading="syncing" @click="onSyncSchema">同步 Schema</a-button>
             <a-button size="small" :loading="profiling" @click="onProfile">跑 Profile</a-button>
           </div>
-          <h5 class="adb-subtitle">Schema 快照（{{ (asset.schema_snapshot || []).length }} 列）</h5>
-          <a-table
-            v-if="(asset.schema_snapshot || []).length"
-            size="small"
-            :columns="schemaCols"
-            :data-source="asset.schema_snapshot || []"
-            :pagination="false"
-            row-key="name"
-          />
-          <a-empty v-else description="尚无 schema，点击「同步 Schema」" />
+
+          <!-- 对象视图（sql_view）：这类资产没有自己的 SQL，也没有固定列结构。
+               它是"对象类型"在资产目录里的挂靠点，真正抽数的 SQL 写在
+               对象类型的 config_json.source_sql 里（多张源表 UNION）。
+               所以这里必须说清楚，不能显示成"0 列、请点同步"。 -->
+          <template v-if="isObjectView">
+            <h5 class="adb-subtitle">对象视图</h5>
+            <a-alert
+              type="info"
+              show-icon
+              :message="`这不是一张真实的表，而是对象类型「${asset.name}」在资产目录里的挂靠点`"
+            >
+              <template #description>
+                <div style="font-size: 12px; line-height: 1.7">
+                  它的数据来自 {{ dependencyTables.length }} 张源表的并集，没有固定列结构，<br />
+                  所以不能「同步 Schema」。字段定义请看本体里的对象属性。
+                  <div v-if="dependencyTables.length" style="margin-top: 6px">
+                    源表：
+                    <code v-for="t in dependencyTables" :key="t" style="margin-right: 6px">{{ t }}</code>
+                  </div>
+                </div>
+              </template>
+            </a-alert>
+          </template>
+
+          <template v-else>
+            <h5 class="adb-subtitle">Schema 快照（{{ (asset.schema_snapshot || []).length }} 列）</h5>
+            <a-table
+              v-if="(asset.schema_snapshot || []).length"
+              size="small"
+              :columns="schemaCols"
+              :data-source="asset.schema_snapshot || []"
+              :pagination="false"
+              row-key="name"
+            />
+            <a-empty v-else description="尚无 schema，点击「同步 Schema」" />
+          </template>
 
           <h5 class="adb-subtitle">Profile</h5>
           <a-descriptions v-if="asset.profile" size="small" bordered :column="2">
@@ -152,10 +179,11 @@ import {
   DescriptionsItem as ADescriptionsItem, Empty as AEmpty, List as AList,
   ListItem as AListItem, Row as ARow, Spin as ASpin, Table as ATable, Tag as ATag,
 } from 'ant-design-vue'
+import { computed } from 'vue'
 import type { Asset, AssetWithUsage, PreviewResult } from '../../types/asset'
 import type { QualityMetric } from '../../types/quality'
 
-defineProps<{
+const props = defineProps<{
   asset: Asset | null
   usage: AssetWithUsage | null
   preview: PreviewResult | null
@@ -167,6 +195,23 @@ defineProps<{
   onProfile: () => void
   onNavigateToBinding: () => void
 }>()
+
+// 「对象视图」：sql_view 且 locator 里没有自己的 SQL。
+// 这类资产是对象类型在资产目录里的挂靠点——数据由对象类型上的
+// source_sql（多表 UNION）抽出来，没有固定列结构，所以不能同步 Schema。
+// 判断依据：kind=sql_view 且 locator.sql 为空（有 sql 的才是真的视图）。
+const isObjectView = computed(() => {
+  const a = props.asset
+  if (!a || a.kind !== 'sql_view') return false
+  const loc = ((a as any).locator || {}) as Record<string, unknown>
+  return !loc.sql
+})
+
+const dependencyTables = computed<string[]>(() => {
+  const loc = ((props.asset as any)?.locator || {}) as Record<string, unknown>
+  const deps = loc.dependencies
+  return Array.isArray(deps) ? deps.map(d => String(d)) : []
+})
 
 const schemaCols = [
   { title: '列名', dataIndex: 'name', key: 'name' },

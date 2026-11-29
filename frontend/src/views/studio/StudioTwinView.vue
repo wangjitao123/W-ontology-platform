@@ -5,6 +5,15 @@
       <header class="twin-view__panorama-head">
         <span class="twin-view__panorama-title">本体活体网络</span>
         <span class="twin-view__panorama-sub">节点大小 = 实例数对数刻度 · 流光 = 实时事件</span>
+        <button
+          class="twin-view__layer-btn"
+          :class="{ 'twin-view__layer-btn--on': instanceMode }"
+          :disabled="!aboxIndividuals.length"
+          :title="aboxIndividuals.length ? '切换到实例层：画出真实实例及其连线' : '当前没有实例数据'"
+          @click="instanceMode = !instanceMode"
+        >
+          {{ instanceMode ? '实例层 ✓' : '实例层' }}
+        </button>
       </header>
 
       <div class="twin-view__svg-wrap">
@@ -27,7 +36,7 @@
           <rect :x="-100" :y="-100" :width="svgW" :height="svgH" fill="url(#twinGrid)" />
 
           <!-- 连线 -->
-          <g>
+          <g v-if="!instanceMode">
             <g v-for="(link, idx) in renderedLinks" :key="link.id">
               <path
                 :id="`twin-path-${idx}`"
@@ -59,7 +68,7 @@
           </g>
 
           <!-- 节点 -->
-          <g>
+          <g v-if="!instanceMode">
             <g
               v-for="node in renderedNodes"
               :key="node.id"
@@ -91,6 +100,29 @@
                 {{ formatCount(node.count) }}
               </text>
             </g>
+          </g>
+
+          <!-- 实例层：真实实例节点 + join_keys 解析出的实例连线 -->
+          <g v-else>
+            <line
+              v-for="l in instLinks"
+              :key="l.id"
+              :x1="l.x1" :y1="l.y1" :x2="l.x2" :y2="l.y2"
+              :stroke="l.color"
+              stroke-width="1"
+              stroke-opacity="0.45"
+            />
+            <g v-for="n in instNodes" :key="n.id">
+              <circle :cx="n.x" :cy="n.y" :r="5" :fill="n.color" fill-opacity="0.85" :stroke="n.color" stroke-width="1" />
+              <title>{{ n.type }} · {{ n.label }}</title>
+            </g>
+            <text
+              v-for="g in instGroupLabels"
+              :key="g.type"
+              :x="g.x" :y="g.y - 64"
+              class="twin-view__node-label"
+              text-anchor="middle"
+            >{{ g.label }}</text>
           </g>
         </svg>
 
@@ -225,14 +257,24 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import type { StudioObjectType, StudioLinkType } from '../../api/studio'
+import type {
+  StudioObjectType, StudioLinkType, StudioIndividual, StudioInstanceLink,
+} from '../../api/studio'
 import { studioApi } from '../../api/studio'
 
 const props = defineProps<{
   objects: StudioObjectType[]
   relations: StudioLinkType[]
   selected?: StudioObjectType | null
+  /** 实例层数据（来自 /studio/abox） */
+  aboxIndividuals?: StudioIndividual[]
+  aboxLinks?: StudioInstanceLink[]
 }>()
+
+const aboxIndividuals = computed<StudioIndividual[]>(() => props.aboxIndividuals ?? [])
+
+// 实例层开关：开启后画真实实例与实例连线，关闭时保持原有 Schema 层视图
+const instanceMode = ref(false)
 
 const emit = defineEmits<{ (e: 'select', obj: StudioObjectType): void }>()
 
@@ -300,6 +342,72 @@ const nodeMap = computed(() => {
   const m = new Map<string, typeof renderedNodes.value[0]>()
   for (const n of renderedNodes.value) m.set(n.id, n)
   return m
+})
+
+// ── 实例层布局：每个对象类型的实例，围绕该类型的 Schema 节点排成一圈 ──
+const instNodes = computed(() => {
+  const list = aboxIndividuals.value
+  if (!list.length) return []
+
+  const byType = new Map<string, StudioIndividual[]>()
+  for (const ind of list) {
+    const arr = byType.get(ind.objectType) ?? []
+    arr.push(ind)
+    byType.set(ind.objectType, arr)
+  }
+
+  const out: Array<{
+    id: string; label: string; type: string; x: number; y: number; color: string
+  }> = []
+
+  for (const [type, group] of byType) {
+    const anchor = nodeMap.value.get(type)
+    const ax = anchor?.x ?? 540
+    const ay = anchor?.y ?? 250
+    const ring = Math.min(150, 34 + group.length * 6)
+    group.forEach((ind, i) => {
+      const theta = (i / Math.max(group.length, 1)) * 2 * Math.PI - Math.PI / 2
+      out.push({
+        id: ind.id,
+        label: ind.title || ind.primaryKeyValue || ind.id,
+        type,
+        x: ax + Math.cos(theta) * ring,
+        y: ay + Math.sin(theta) * ring,
+        color: anchor?.color ?? '#94a3b8',
+      })
+    })
+  }
+  return out
+})
+
+const instNodeMap = computed(() => {
+  const m = new Map<string, { x: number; y: number; color: string }>()
+  for (const n of instNodes.value) m.set(n.id, n)
+  return m
+})
+
+const instLinks = computed(() => {
+  const out: Array<{
+    id: string; x1: number; y1: number; x2: number; y2: number; color: string
+  }> = []
+  for (const lk of props.aboxLinks ?? []) {
+    const s = instNodeMap.value.get(lk.source)
+    const t = instNodeMap.value.get(lk.target)
+    if (!s || !t) continue
+    out.push({ id: lk.id, x1: s.x, y1: s.y, x2: t.x, y2: t.y, color: s.color })
+  }
+  return out
+})
+
+// 组的标题贴在 Schema 节点原位置，方便对照
+const instGroupLabels = computed(() => {
+  const types = new Set(instNodes.value.map(n => n.type))
+  const out: Array<{ type: string; label: string; x: number; y: number }> = []
+  for (const t of types) {
+    const a = nodeMap.value.get(t)
+    if (a) out.push({ type: t, label: a.label, x: a.x, y: a.y })
+  }
+  return out
 })
 
 const renderedLinks = computed(() => {
@@ -488,6 +596,21 @@ onBeforeUnmount(() => {
 }
 .twin-view__panorama-title { font-size: 13px; font-weight: 600; color: #1a1a2e; letter-spacing: 0.3px; }
 .twin-view__panorama-sub { font-size: 10px; color: #94a3b8; font-family: monospace; }
+
+.twin-view__layer-btn {
+  margin-left: auto;
+  padding: 3px 10px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  font-size: 11px;
+  color: #475569;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.twin-view__layer-btn:hover:not(:disabled) { border-color: #2e5bff; color: #2e5bff; }
+.twin-view__layer-btn--on { border-color: #2e5bff; background: rgba(46,91,255,0.08); color: #2e5bff; }
+.twin-view__layer-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .twin-view__svg-wrap {
   position: relative;

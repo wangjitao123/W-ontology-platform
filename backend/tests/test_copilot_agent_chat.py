@@ -24,6 +24,14 @@ class CopilotAgentChatTests(unittest.TestCase):
         self.assertIn("data: [DONE]", response.text)
 
     def test_get_llm_client_retries_without_proxy_env(self):
+        """socksio 缺失时，要换成 trust_env=False 的 http_client 重试一次。
+
+        注意：重试逻辑在 `app.services.llm_resolver._create_client` 里，
+        `copilot.get_llm_client` 只是转发。所以要 patch resolver 的模块符号，
+        patch copilot 里的 OpenAI 是不会被调用到的（原测试就是这么失效的）。
+        """
+        from app.services import llm_resolver
+
         calls: list[dict] = []
         created_http_clients: list[SimpleNamespace] = []
 
@@ -35,12 +43,14 @@ class CopilotAgentChatTests(unittest.TestCase):
         def fake_openai(**kwargs):
             calls.append(kwargs)
             if "http_client" not in kwargs:
-                raise ImportError("Using SOCKS proxy, but the 'socksio' package is not installed.")
+                raise ImportError(
+                    "Using SOCKS proxy, but the 'socksio' package is not installed."
+                )
             return SimpleNamespace(kwargs=kwargs)
 
-        with patch.object(copilot_service.httpx, "Client", side_effect=fake_httpx_client):
-            with patch.object(copilot_service, "OpenAI", side_effect=fake_openai):
-                client = copilot_service.get_llm_client()
+        with patch.object(llm_resolver.httpx, "Client", side_effect=fake_httpx_client):
+            with patch.object(llm_resolver, "OpenAI", side_effect=fake_openai):
+                client = llm_resolver._create_client("key", "https://example.invalid/v1")
 
         self.assertEqual(len(calls), 2)
         self.assertNotIn("http_client", calls[0])

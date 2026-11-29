@@ -13,9 +13,23 @@ const router = createRouter({
     // 数据集成
     { path: '/data/connections', name: 'data-connections', component: () => import('../views/datasource/ConnectionsPage.vue'), meta: { title: '数据接入' } },
     { path: '/data/assets', name: 'data-assets', component: () => import('../views/datasource/AssetsPage.vue'), meta: { title: '资产目录' } },
-    { path: '/data/pipeline', name: 'data-pipeline', component: () => import('../views/datasource/pages/DataPipelinePage.vue'), meta: { title: '数据管道' } },
+    // 「数据管道」原来是个没实现的演示页：4 条电信项目示例数据，点运行只是
+    // 按时间算进度条、记录数是 mock 出来的，不连 Doris 也不搬数据。
+    // 菜单已删，这里重定向到资产目录，避免有人从旧链接点进假页面。
+    { path: '/data/pipeline', redirect: '/data/assets' },
     { path: '/data/lineage', name: 'data-lineage', component: () => import('../views/datasource/pages/DataLineagePage.vue'), meta: { title: '数据血缘' } },
     { path: '/data/quality', name: 'data-quality', component: () => import('../views/datasource/pages/DataQualityPage.vue'), meta: { title: '数据质量' } },
+
+    // 指标中心（口径来自 Cube）
+    { path: '/metrics/ask', name: 'metrics-ask', component: () => import('../views/metrics/AskView.vue'), meta: { title: '问数' } },
+    { path: '/metrics/explore', name: 'metrics-explore', component: () => import('../views/metrics/MetricsExploreView.vue'), meta: { title: '指标探查' } },
+    { path: '/metrics/definitions', name: 'metric-definitions', component: () => import('../views/metrics/MetricDefinitionsView.vue'), meta: { title: '指标定义' } },
+    { path: '/metrics/object-bindings', name: 'object-bindings', component: () => import('../views/metrics/ObjectBindingsView.vue'), meta: { title: '对象指标绑定' } },
+    { path: '/metrics/constraints', name: 'metrics-constraints', component: () => import('../views/metrics/ConstraintManageView.vue'), meta: { title: '约束管理' } },
+    { path: '/metrics/objects', name: 'metrics-objects', component: () => import('../views/metrics/ObjectMetricsView.vue'), meta: { title: '对象指标' } },
+  // 语义层已并入「约束管理」：原来是两个页面看同一批数据（一个只读、一个可编辑），
+  // 合并后总览数字搬到了约束管理顶部，这里留重定向，旧书签不会 404。
+  { path: '/metrics/semantics', redirect: '/metrics/constraints' },
 
     // 本体中心 — 本体构建
     { path: '/builder', name: 'ontology-builder', component: () => import('../views/builder/OntologyBuilderView.vue'), meta: { title: '手动构建' } },
@@ -43,6 +57,8 @@ const router = createRouter({
     // 本体中心 — 本体发布
     { path: '/ontology/publish', name: 'ontology-publish', component: () => import('../views/ontology/OntologyPublishView.vue'), meta: { title: '本体发布' } },
     { path: '/ontology/version', redirect: '/ontology/publish' },
+    // 本体中心 — 自动发现（从表结构推对象类型）
+    { path: '/ontology/discovery', name: 'ontology-discovery', component: () => import('../views/ontology/OntologyDiscoveryView.vue'), meta: { title: '自动发现' } },
 
     // 本体中心 — 本体服务
     { path: '/service/api', name: 'service-api', component: () => import('../views/service/ApiServiceView.vue'), meta: { title: '本体服务' } },
@@ -99,7 +115,9 @@ router.beforeEach((to) => {
 })
 
 router.afterEach((to) => {
-  document.title = `${to.meta.title ?? '元枢Ontology'} — 元枢Ontology`
+  // 浏览器标签页标题：跟随路由名，回退到品牌名
+  const brand = 'Deep Way Ontology'
+  document.title = to.meta.title ? `${to.meta.title} — ${brand}` : brand
 })
 
 export default router

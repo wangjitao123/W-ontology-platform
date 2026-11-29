@@ -71,13 +71,24 @@ class LineageService:
     def get_for_object_type(self, ot_id: str, depth: int = 2) -> dict:
         return self._collect("object_type", ot_id, depth)
 
-    def get_overview(self) -> dict:
-        """全局血缘：所有非废弃边 + 涉及节点的元数据。"""
-        edges = (
-            self.db.query(LineageEdge)
-            .filter(LineageEdge.weight > 0)
-            .all()
-        )
+    def get_overview(self, detail: str = "coarse") -> dict:
+        """全局血缘：所有非废弃边 + 涉及节点的元数据。
+
+        `detail`
+            ``coarse``（默认）只给"资产 → 对象类型 → 动作/规则"这一层，
+                      十几对节点，图能看清。
+            ``full``  额外带上字段级：指标 → 物理列 → 对象属性。节点会到几百个，
+                      用来看"这个指标的原始列在哪"，不适合当默认首屏。
+        """
+        coarse_kinds = {"asset", "object_type", "action", "rule"}
+        q = self.db.query(LineageEdge).filter(LineageEdge.weight > 0)
+        edges = q.all()
+        if detail != "full":
+            edges = [
+                e for e in edges
+                if e.source_kind in coarse_kinds and e.target_kind in coarse_kinds
+            ]
+
         node_keys: set[tuple[str, str]] = set()
         for e in edges:
             node_keys.add((e.source_kind, e.source_id))
@@ -135,11 +146,39 @@ class LineageService:
             }
 
         out: list[dict] = []
+        # 字段级节点的中文标题来自 cube 模型；取不到就退回 id，至少不空白
+        metric_titles: dict[str, str] = {}
+        if any(k in ("metric", "column", "attribute") for k, _ in node_keys):
+            try:
+                from app.services.data_plane.field_lineage import metric_titles as _mt
+
+                metric_titles = _mt()
+            except Exception:  # noqa: BLE001
+                metric_titles = {}
+
         for kind, ident in sorted(node_keys):
             label: str | None = None
             sub_label: str | None = None
             extra: dict = {}
-            if kind == "asset":
+            if kind == "metric":
+                # ident 形如 finance_summary.total_assets
+                cube = ident.split(".", 1)[0] if "." in ident else ""
+                label = metric_titles.get(ident) or ident
+                sub_label = cube or "指标"
+                extra = {"cube": cube, "member": ident}
+            elif kind == "column":
+                # ident 形如 dws_cdep_financial_indicator_month.total_assets
+                tbl, _, col = ident.rpartition(".")
+                label = col or ident
+                sub_label = tbl or "列"
+                extra = {"table": tbl, "column": col or ident}
+            elif kind == "attribute":
+                # ident 形如 FinanceMonth.total_assets
+                etype, _, aname = ident.rpartition(".")
+                label = aname or ident
+                sub_label = etype or "属性"
+                extra = {"objectType": etype, "name": aname or ident}
+            elif kind == "asset":
                 a = assets.get(ident)
                 if a:
                     label = a.alias or a.name
@@ -162,8 +201,17 @@ class LineageService:
                 act = actions.get(ident)
                 if act:
                     label = act.name
-                    sub_label = act.type
-                    extra = {"name": act.name, "type": act.type, "entity_id": act.entity_id}
+                    # EntityAction 没有 `type` 字段：分类是 `action_type`
+                    # （notification / call_function / sql_exec / api_call ...）。
+                    # 老代码写的是 `act.type`，在 entity_actions 为空时从不执行，
+                    # 一旦有动作就 AttributeError → 血缘接口整体 500。
+                    sub_label = act.action_type
+                    extra = {
+                        "name": act.name,
+                        "type": act.action_type,
+                        "entity_id": act.entity_id,
+                        "category": act.category,
+                    }
             out.append({
                 "kind": kind,
                 "id": ident,

@@ -11,6 +11,8 @@ import logging
 from app.database import get_db
 from app.models import OntologyEntity, EntityAttribute, EntityRelation
 from app.models.asset import Asset
+from app.models.connection import Connection
+from app.connectors import ConnectorRegistry
 from app.services.data_plane.execute_service import ExecuteRequest, ExecuteService
 
 logger = logging.getLogger(__name__)
@@ -181,16 +183,20 @@ def preview_source_data(
         raise HTTPException(status_code=400, detail=f"未找到表 {target_table} 对应的数据源")
 
     # 查数据
+    # 标识符引号必须跟随源库方言：MySQL 用反引号，PostgreSQL 用双引号。
+    # 写死反引号会让 PG 连接的 AST 安全审查直接 ParseError(ast_failed)。
+    conn = db.get(Connection, asset.connection_id) if asset.connection_id else None
+    quote = ConnectorRegistry.get(conn.type).quote_identifier() if conn else '"'
     col_names = [f.source_field for f in fields]
-    cols_str = ", ".join(f"`{c}`" for c in col_names)
+    cols_str = ", ".join(f"{quote}{c}{quote}" for c in col_names)
     exec_svc = ExecuteService(db)
 
-    count_sql = f"SELECT COUNT(*) FROM `{target_table}`"
+    count_sql = f"SELECT COUNT(*) FROM {quote}{target_table}{quote}"
     count_r = exec_svc.execute(ExecuteRequest(asset_id=asset.id, sql=count_sql, purpose="resolution.preview"))
     total_rows = count_r.rows[0][0] if count_r.rows else 0
 
     offset = (page - 1) * page_size
-    data_sql = f"SELECT {cols_str} FROM `{target_table}` LIMIT {page_size} OFFSET {offset}"
+    data_sql = f"SELECT {cols_str} FROM {quote}{target_table}{quote} LIMIT {page_size} OFFSET {offset}"
     data_r = exec_svc.execute(ExecuteRequest(asset_id=asset.id, sql=data_sql, purpose="resolution.preview"))
     rows = data_r.rows
 

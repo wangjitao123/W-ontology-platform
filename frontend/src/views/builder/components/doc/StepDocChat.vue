@@ -73,6 +73,7 @@ const userInput = ref('')
 const streaming = ref(false)
 const streamingText = ref('')
 const latestOntology = ref<OntologyData | null>(null)
+const lastError = ref('')
 const messagesEl = ref<HTMLElement>()
 
 function renderMarkdown(text: string): string {
@@ -89,6 +90,8 @@ function scrollToBottom() {
 function doChat(message: string) {
   streaming.value = true
   streamingText.value = ''
+  lastError.value = ''
+  let gotOntology = false
 
   docBuilderChat(
     props.sessionId,
@@ -99,12 +102,24 @@ function doChat(message: string) {
         streamingText.value += ev.content
         scrollToBottom()
       } else if (ev.event === 'ontology') {
+        gotOntology = true
         latestOntology.value = ev.data
-      } else if (ev.event === 'thinking') {
+      } else if (ev.event === 'thinking' || ev.event === 'validating') {
         streamingText.value += `_${ev.message}_\n\n`
+      } else if (ev.event === 'validation_warning') {
+        streamingText.value += `\n\n> ⚠️ 校验提示：${typeof ev.message === 'string' ? ev.message : '输出未完全通过校验，请人工检查'}\n\n`
+        scrollToBottom()
+      } else if (ev.event === 'error') {
+        lastError.value = ev.message || '抽取失败'
+        streamingText.value += `\n\n> ❌ 抽取失败：${lastError.value}\n\n`
+        scrollToBottom()
       }
     },
     () => {
+      // 断流兜底：没有拿到本体也没有明确报错时，给出可见提示，避免用户以为页面卡死
+      if (!latestOntology.value && !lastError.value) {
+        streamingText.value += '\n\n> ❌ 未取到本体结果（连接中断或后端异常），请重试；若反复出现请查看后端日志\n\n'
+      }
       const msg: ChatMessage = {
         role: 'assistant',
         text: streamingText.value,

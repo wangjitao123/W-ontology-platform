@@ -1,0 +1,648 @@
+# ============================================================
+# 整车 MOM 智能问数 —— 指标层（Cube 模型）
+#
+# 数据源：MySQL 10.75.55.2:3306 生产从库，库名 `deepway-mom`（带连字符，SQL 里必须反引号）
+#
+# ⚠️ 口径依据：PRD（整车MOM系统智能问数功能PRD文档）+ 详细设计说明书
+#    但**设计文档是旧版**，实际以数据库为准。已核实的三处文档错误：
+#      · del_flag 文档写 1/-1，实际是字典码 100102001/100102002
+#      · di_flow_log.state 文档写 -1 失败，实际是 2
+#      · base_classes 文档写"故障零部件"，实际是"班次"
+#
+# ⚠️ del_flag 有两种约定，**不要统一按 0/1 过滤**：
+#      wip_prod_order   100102001 正常 / 100102002 已删除
+#      wip_plan         100102001 / 100102002
+#      base_material    **全是 NULL**（43,931 行）→ 过滤要写 IFNULL(del_flag,'100102001')
+#    本文件里的 SQL 一律不过滤 del_flag，避免误伤。
+#
+# ⚠️ 做不了的 4 个指标（已在语义层写成拒答，不在这里建）：
+#      产量达成率   计划只覆盖 13.5% 实际产量，算出来 740%，口径不成立
+#      人均产能     无员工/考勤数据（base_employee_info 0 行）
+#      有效作业时长  无出勤数据
+#      设备开机率   状态 97.9% 为 NULL + 无计划运行时长
+# ============================================================
+
+cubes:
+
+# ── 产量（整车完工）────────────────────────────────────────
+# 日总产量 / 月总产量
+# 口径：order_state='400112080'（已完成，字典 sys_dict_item）且 real_end_time 非空
+#       实测 131,924 条已完成，其中 117,077 条有完工时间
+- name: mom_output
+  dataSource: mom
+  title: MOM 整车产量
+  sql: |
+    SELECT
+      o.workshop_code,
+      w.name          AS workshop_name,
+      o.prod_line_code,
+      o.vehicle_material_code,
+      o.vehicle_material_name,
+      o.order_state,
+      CASE o.order_state
+        WHEN '400112080' THEN '已完成'
+        WHEN '400112070' THEN '生产中'
+        WHEN '400112060' THEN '已下发'
+        WHEN '400112100' THEN '计划取消'
+        ELSE CONCAT('未知(', o.order_state, ')')
+      END             AS order_state_name,
+      o.real_end_time,
+      o.plan_start_time
+    FROM `deepway-mom`.wip_prod_order o
+    LEFT JOIN `deepway-mom`.base_workshop w ON o.workshop_code = w.code
+
+  dimensions:
+  - name: workshop_code
+    title: 车间编码
+    sql: workshop_code
+    type: string
+  - name: workshop_name
+    title: 车间名称
+    description: '来自 base_workshop。实测只有 2 个车间：深途总装(LCZZ) / 自卸车(ZX)'
+    sql: workshop_name
+    type: string
+  - name: prod_line_code
+    title: 产线编码
+    sql: prod_line_code
+    type: string
+  - name: vehicle_material_code
+    title: 整车物料编码
+    sql: vehicle_material_code
+    type: string
+  - name: vehicle_material_name
+    title: 整车物料描述
+    sql: vehicle_material_name
+    type: string
+  - name: order_state_name
+    title: 工单状态
+    description: 'B04 枚举中文。已完成=400112080'
+    sql: order_state_name
+    type: string
+  - name: real_end_time
+    title: 实际完工时间
+    description: '日/月总产量的时间口径。注意：131,924 条已完成里只有 117,077 条有完工时间'
+    sql: real_end_time
+    type: time
+  - name: plan_start_time
+    title: 计划开始时间
+    sql: plan_start_time
+    type: time
+
+  measures:
+  - name: output_done
+    title: 完工台数
+    type: count
+    filters:
+    - sql: "{CUBE}.order_state = '400112080'"
+    - sql: "{CUBE}.real_end_time IS NOT NULL"
+    description: '日总产量/月总产量。口径=已完成工单数且实际完工时间非空。一台车一个工单。'
+    meta:
+      prd: 日总产量,月总产量
+      grain: 工单（一台车）
+      owner: MOM
+      source_table: deepway-mom.wip_prod_order
+      unit: 台
+      synonyms: [今日产量, 今日完工数, 当日总产量, 今日做了多少台, 本月产量, 完工数量]
+
+# ── 生产计划 ──────────────────────────────────────────────
+# ⚠️ 只能当"计划录入数据"看，不能和实际产量算达成率（覆盖率仅 13.5%）
+- name: mom_plan
+  dataSource: mom
+  title: MOM 生产日计划
+  sql: |
+    SELECT p.sch_date, p.workshop_code, w.name AS workshop_name,
+           p.quantity, p.plan_state, p.code AS plan_no
+    FROM `deepway-mom`.wip_plan p
+    LEFT JOIN `deepway-mom`.base_workshop w ON p.workshop_code = w.code
+
+  dimensions:
+  - name: workshop_code
+    title: 车间编码
+    sql: workshop_code
+    type: string
+  - name: workshop_name
+    title: 车间名称
+    sql: workshop_name
+    type: string
+  - name: plan_no
+    title: 生产计划号
+    sql: plan_no
+    type: string
+  - name: sch_date
+    title: 排产日期
+    description: '计划产量按这个日期统计。实测范围 2025-05-06 ~ 2026-12-04'
+    sql: sch_date
+    type: time
+
+  measures:
+  - name: plan_qty
+    title: 计划台数
+    type: sum
+    sql: quantity
+    description: '计划产量。⚠️ 数据只覆盖约 13.5% 的实际产量（1.5 年计划 15,824 台 vs 实际完工 117,077 台），单独看可以，不能当达成率分母。'
+    meta:
+      prd: 计划产量
+      grain: 车间 × 排产日
+      owner: MOM
+      source_table: deepway-mom.wip_plan
+      unit: 台
+      caveat: 覆盖率仅 13.5%，不可用于达成率
+      synonyms: [今日计划, 本月计划产量, 生产计划数]
+
+# ── 工位节拍 ──────────────────────────────────────────────
+# 工位节拍达成率 = 标准节拍 / 实际节拍
+# 单位经实测确认：working_hours 和 real_hour **都是分钟**
+#   （用 real_start_time/real_end_time 时间差交叉验证，2000 条样本 0 条像秒）
+# 口径：加权（SUM/SUM），不能逐单平均（会被极端值拉到 175%）
+- name: mom_takt
+  dataSource: mom
+  title: MOM 工位节拍
+  sql: |
+    SELECT d.workshop_code, w.name AS workshop_name,
+           d.workstation_code, d.workstation_name,
+           d.working_hours, d.real_hour, d.real_end_time
+    FROM `deepway-mom`.wip_prod_order_detail d
+    LEFT JOIN `deepway-mom`.base_workshop w ON d.workshop_code = w.code
+    WHERE d.working_hours REGEXP '^[0-9.]+$' AND CAST(d.working_hours AS DECIMAL(18,4)) > 0
+      AND d.real_hour      REGEXP '^[0-9.]+$' AND CAST(d.real_hour      AS DECIMAL(18,4)) > 0
+
+  dimensions:
+  - name: workshop_code
+    title: 车间编码
+    sql: workshop_code
+    type: string
+  - name: workshop_name
+    title: 车间名称
+    sql: workshop_name
+    type: string
+  - name: workstation_code
+    title: 工位编码
+    sql: workstation_code
+    type: string
+  - name: workstation_name
+    title: 工位名称
+    sql: workstation_name
+    type: string
+  - name: real_end_time
+    title: 实际完工时间
+    sql: real_end_time
+    type: time
+
+  measures:
+  - name: takt_std_minutes
+    title: 标准节拍合计（分钟）
+    type: sum
+    sql: "CAST(working_hours AS DECIMAL(18,4))"
+    description: '标准工时合计，单位分钟'
+    meta:
+      source_table: deepway-mom.wip_prod_order_detail
+      unit: 分钟
+  - name: takt_real_minutes
+    title: 实际节拍合计（分钟）
+    type: sum
+    sql: "CAST(real_hour AS DECIMAL(18,4))"
+    description: '实际工时合计，单位分钟'
+    meta:
+      source_table: deepway-mom.wip_prod_order_detail
+      unit: 分钟
+  - name: takt_rate
+    title: 工位节拍达成率
+    type: number
+    sql: "100.0 * SUM(CAST({CUBE}.working_hours AS DECIMAL(18,4))) / NULLIF(SUM(CAST({CUBE}.real_hour AS DECIMAL(18,4))), 0)"
+    description: '工位节拍达成率(%) = 标准节拍合计 / 实际节拍合计 × 100。加权口径（SUM/SUM），不要逐单平均。实测全量 65.76%。注意：只有 46% 明细有实际工时，覆盖率要在回答里标注。'
+    meta:
+      prd: 工位节拍达成率
+      grain: 工位 × 工单明细
+      owner: MOM
+      unit: '%'
+      coverage: 实际工时覆盖率 46%
+      synonyms: [节拍达标率, 工位效率, 生产节拍完成情况]
+
+# ── 质量：整车一次合格率 ──────────────────────────────────
+# 口径（业务已定）：按整车。任一门 NG 即整台车不合格。
+# 实测：14,514 台有检验记录，其中 12,982 台有过 NG → 一次合格率 10.52%
+# ⚠️ 这张表**没有车间/班组字段**，只能按车型和质量门看
+- name: mom_quality
+  dataSource: mom
+  title: MOM 质量门检验
+  sql: |
+    SELECT vin, quality_gate_code, quality_gate_name,
+           inspection_conclusion, inspect_date, vehicle_model
+    FROM `deepway-mom`.qua_quality_gate_inspection_info
+    WHERE vin IS NOT NULL AND vin <> ''
+
+  dimensions:
+  - name: vin
+    title: 车身号
+    sql: vin
+    type: string
+  - name: quality_gate_name
+    title: 质量门
+    description: '实测 12 个门，平均每台车过 9.4 个'
+    sql: quality_gate_name
+    type: string
+  - name: vehicle_model
+    title: 车型
+    sql: vehicle_model
+    type: string
+  - name: inspection_conclusion
+    title: 检验结论
+    description: '字典：600028001=OK / 600028002=NG'
+    sql: inspection_conclusion
+    type: string
+  - name: inspect_date
+    title: 检验时间
+    sql: inspect_date
+    type: time
+
+  measures:
+  - name: inspected_cars
+    title: 受检整车台数
+    type: countDistinct
+    sql: vin
+    description: '期间内做过质量门检验的整车台数（去重 VIN）。实测全量 14,514 台。'
+    meta:
+      source_table: deepway-mom.qua_quality_gate_inspection_info
+      unit: 台
+  - name: ng_cars
+    title: 有过 NG 的整车台数
+    type: countDistinct
+    sql: "CASE WHEN {CUBE}.inspection_conclusion = '600028002' THEN {CUBE}.vin END"
+    description: '期间内至少有一个质量门判 NG 的整车台数（去重 VIN）。实测 12,982 台。'
+    meta:
+      source_table: deepway-mom.qua_quality_gate_inspection_info
+      unit: 台
+  - name: first_pass_rate
+    title: 一次合格率（整车）
+    type: number
+    sql: |
+      100.0 * (1 - CAST(COUNT(DISTINCT CASE WHEN {CUBE}.inspection_conclusion = '600028002'
+                        THEN {CUBE}.vin END) AS DOUBLE)
+                   / NULLIF(COUNT(DISTINCT {CUBE}.vin), 0))
+    description: '一次合格率(%) = (1 - 有过 NG 的整车数 / 受检整车数) × 100。业务已定按整车口径，实测全量 10.52%。注意：按质量门次算是 79.09%，那是工序合格率，不是这个指标。'
+    meta:
+      prd: 一次合格率
+      owner: MOM
+      unit: '%'
+      caliber: 整车（任一质量门 NG 即不合格）
+      synonyms: [一次交检合格率, 首检合格率, 一次合格占比]
+
+# ── 质量：整车不良品（返修台账）──────────────────────────
+# 业务已定：整车不良品台数用返修台账（与一次合格率严格互补）
+# 实测：42,278 条 / 12,968 台车，与"有过 NG 的车 12,982 台"高度吻合
+# ⚠️ 同样没有车间字段
+- name: mom_repair
+  dataSource: mom
+  title: MOM 整车返修
+  sql: |
+    SELECT vin, chassis_no, inspect_date, repair_source,
+           repair_status,
+           CASE repair_status
+             WHEN '600008001' THEN '未返修'
+             WHEN '600008002' THEN '已返修'
+             WHEN '600008003' THEN '复检通过'
+             WHEN '600008004' THEN '复检未通过'
+             WHEN '600008005' THEN '检验通过'
+             WHEN '600008006' THEN '未提交'
+             ELSE CONCAT('未知(', repair_status, ')')
+           END AS repair_status_name,
+           bad_description
+    FROM `deepway-mom`.qua_repair_record_ledger
+    WHERE vin IS NOT NULL AND vin <> ''
+
+  dimensions:
+  - name: vin
+    title: 车身号
+    sql: vin
+    type: string
+  - name: repair_status_name
+    title: 返修状态
+    description: 'B04 枚举中文'
+    sql: repair_status_name
+    type: string
+  - name: repair_source
+    title: 返修来源
+    sql: repair_source
+    type: string
+  - name: inspect_date
+    title: 检验时间
+    sql: inspect_date
+    type: time
+
+  measures:
+  - name: repaired_cars
+    title: 整车不良品台数
+    type: countDistinct
+    sql: vin
+    description: '期间内进过返修台账的整车台数（去重 VIN）。业务已定用这个作为"整车不良品数量"。实测全量 12,968 台，与一次合格率 89.3% 互补。'
+    meta:
+      prd: 不良品率（改数量口径）
+      owner: MOM
+      unit: 台
+      synonyms: [不良品台数, 返修台数, 问题车数]
+  - name: repair_records
+    title: 返修台次
+    type: count
+    description: '返修台次 = 返修台账记录条数（同一台车多次返修按次累加）。与「整车不良品台数」是两回事：台次 ≥ 台数，不可混用。实测全量 42,280 台次 / 12,968 台车。'
+    meta:
+      prd: 返工返修数量（单位改为台次）
+      owner: MOM
+      source_table: deepway-mom.qua_repair_record_ledger
+      unit: 台次
+      caveat: 台次不等于台数，同台多次累加
+      synonyms: [返修台次, 返修次数, 返修记录条数, 返工台次]
+
+# ── 质量：零部件不合格品 ──────────────────────────────────
+# 业务已定：这个是**零部件级**，与整车不良品分开，名字要说清
+# 实测：1,912 条登记 / 6,744 件不合格数量 / 573 种零部件 / 116 家供应商
+- name: mom_unqualified
+  dataSource: mom
+  title: MOM 零部件不合格品
+  sql: |
+    SELECT part_code, part_name, supplier_code, supplier_name,
+           batch_number, discovery_site,
+           unqualified_quantity, unqualified_describe, disposal_method,
+           submit_time
+    FROM `deepway-mom`.qua_manufacture_unqualified_product
+
+  dimensions:
+  - name: part_code
+    title: 零部件编码
+    sql: part_code
+    type: string
+  - name: part_name
+    title: 零部件名称
+    sql: part_name
+    type: string
+  - name: supplier_code
+    title: 供应商编码
+    sql: supplier_code
+    type: string
+  - name: supplier_name
+    title: 供应商名称
+    sql: supplier_name
+    type: string
+  - name: discovery_site
+    title: 发现地点
+    sql: discovery_site
+    type: string
+  - name: submit_time
+    title: 提交时间
+    description: '期间统计口径。实测范围 2025-05-07 ~ 2026-11-27'
+    sql: submit_time
+    type: time
+
+  measures:
+  - name: unqualified_qty
+    title: 零部件不合格件数
+    type: sum
+    sql: unqualified_quantity
+    description: '零部件不合格数量合计（件）。⚠️ 这是零部件级，不是整车。实测全量 6,744 件。'
+    meta:
+      prd: 不良品率（改数量口径·零部件）
+      owner: MOM
+      unit: 件
+      synonyms: [不合格件数, 不合格数量, 来料不良件数]
+  - name: unqualified_records
+    title: 不合格品登记起数
+    type: count
+    description: '不合格品登记记录条数（一起可能多件）。实测 1,912 起。'
+    meta:
+      source_table: deepway-mom.qua_manufacture_unqualified_product
+      unit: 起
+
+# ── 设备：故障与停机 ──────────────────────────────────────
+# 用报警表不用状态表：
+#   状态表 equ_equipment_state_record 有状态值的只有 6,032/317,473 行（2%）
+#   报警表 equ_equipment_alarm 有 alarm_start_time/alarm_end_time，69,411 条
+# 设备开机率做不了（状态缺失 + 无计划运行时长），已列入拒答
+- name: mom_equipment
+  dataSource: mom
+  title: MOM 设备报警
+  sql: |
+    SELECT device_code, device_name, equipment_type, station_code,
+           alarm_name, alarm_message, alarm_start_time, alarm_end_time
+    FROM `deepway-mom`.equ_equipment_alarm
+
+  dimensions:
+  - name: device_code
+    title: 设备编码
+    sql: device_code
+    type: string
+  - name: device_name
+    title: 设备名称
+    sql: device_name
+    type: string
+  - name: equipment_type
+    title: 设备类型
+    description: '实测：多轴拧紧 39,476 / 涂胶机器人 18,697 / 安规设备 8,661'
+    sql: equipment_type
+    type: string
+  - name: alarm_name
+    title: 报警名称
+    sql: alarm_name
+    type: string
+  - name: alarm_start_time
+    title: 报警发生时间
+    description: '期间统计口径'
+    sql: alarm_start_time
+    type: time
+
+  measures:
+  - name: alarm_count
+    title: 设备故障次数
+    type: count
+    description: '设备报警/故障发生次数。实测全量 69,411 次。这是"故障次数"指标，不是"故障率"——PRD 的故障率分母（开机总次数）在库里不可靠。'
+    meta:
+      prd: 设备故障率（改次数口径）
+      owner: MOM
+      unit: 次
+      synonyms: [故障次数, 报警次数, 设备异常次数]
+  - name: downtime_minutes
+    title: 设备停机时长（分钟）
+    type: number
+    sql: "SUM(TIMESTAMPDIFF(MINUTE, {CUBE}.alarm_start_time, {CUBE}.alarm_end_time))"
+    description: '设备故障停机时长（分钟）= 报警解除时间 - 报警发生时间。只统计已解除的报警（69,411 条里 9,789 条有解除时间），未解除的算不出时长。'
+    meta:
+      prd: 设备停机时长
+      owner: MOM
+      unit: 分钟
+      caveat: 只含故障停机，不含保养/待料；只有 9,789 条已解除
+      synonyms: [停机时间, 设备停工时长, 异常停机时长]
+# ── 工序完成数（P05）──────────────────────────────────────
+# 数据源：wip_process_task（549,094 行）
+#
+# 两个数据坑，都在这里处理：
+#   1. process_name 有 166,029 行（30.24%）为空 → 统一归成「未命名工序」，
+#      不直接丢掉，否则"各工序之和"会和总数对不上。
+#   2. task_end_time 有 329,197 行为空（未完成的任务没有完成时间）→ 子查询里过滤掉。
+#
+# 工序名称就在这张表里（process_name），不需要 base_process 主数据（那张表是空的）。
+- name: mom_process
+  dataSource: mom
+  title: MOM 工序完成
+  sql: |
+    SELECT
+      p.process_code,
+      COALESCE(NULLIF(p.process_name, ''), '未命名工序') AS process_name,
+      p.task_state,
+      p.workshop_code,
+      w.name AS workshop_name,
+      p.prod_line_code,
+      p.workstation_code,
+      p.vin,
+      p.task_end_time
+    FROM `deepway-mom`.wip_process_task p
+    LEFT JOIN `deepway-mom`.base_workshop w ON p.workshop_code = w.code
+    WHERE p.task_end_time IS NOT NULL
+      -- 剔除未来时间的脏数据。**不要用 NOW()**：Cube 的 MySQL 会话时区是 UTC，
+      -- NOW() 比本地早 8 小时，会把当天的记录一起滤掉（实测少 15 台）。
+      -- 用「今天之后一天」做上界：既容得下当天全部记录，也能挡住 2032 年那种脏数据。
+      AND p.task_end_time < DATE_ADD(CURDATE(), INTERVAL 1 DAY)
+
+  dimensions:
+  - name: process_name
+    title: 工序名称
+    description: '来自 wip_process_task.process_name。空值统一为「未命名工序」（占 30.24%）'
+    sql: process_name
+    type: string
+  - name: process_code
+    title: 工序编码
+    sql: process_code
+    type: string
+  - name: task_state
+    title: 任务状态码
+    description: '字典：400144001 未开始 / 400144002 进行中 / 400144003 任务完成 / 400144004 重新开始 / 400144005 任务失败'
+    sql: task_state
+    type: string
+  - name: workshop_code
+    title: 车间编码
+    sql: workshop_code
+    type: string
+  - name: workshop_name
+    title: 车间名称
+    sql: workshop_name
+    type: string
+  - name: prod_line_code
+    title: 产线编码
+    sql: prod_line_code
+    type: string
+  - name: workstation_code
+    title: 工位编码
+    sql: workstation_code
+    type: string
+  - name: task_end_time
+    title: 任务完成时间
+    description: '工序完成数的时间口径'
+    sql: task_end_time
+    type: time
+
+  measures:
+  - name: process_done_qty
+    title: 工序完成台数
+    type: countDistinct
+    sql: "CASE WHEN {CUBE}.task_state = '400144003' THEN {CUBE}.vin END"
+    description: '统计周期内该工序完成的整车台数（去重 VIN，任务状态=任务完成 400144003）。一台车过多个工序，所以各工序相加会大于整车产量，两者不可混用。'
+    meta:
+      prd: 工序完成数
+      owner: MOM
+      source_table: deepway-mom.wip_process_task
+      unit: 台
+      caveat: 工序口径 ≠ 整车产量口径；工序名为空占 30.24%，归入「未命名工序」
+      synonyms: [工序完成数, 工序完成台数, 各工序完成, 过站完成台数]
+  - name: process_task_count
+    title: 工序任务数
+    type: count
+    filters:
+    - sql: "{CUBE}.task_state = '400144003'"
+    description: '完成的工序任务条数（同一台车同一工序可能有多次任务记录）。用于核对台数与任务数的差异。'
+    meta:
+      source_table: deepway-mom.wip_process_task
+      unit: 条
+
+# ── 下线检测台数 / 下线合格率（P06 / P07）───────────────────
+# 数据源：qua_detection_line_inspection_records（160,329 行 / 14,610 台车）
+#
+# 口径要点：
+#   · 只取 inspect_type='600040009'（总结果型，每车一条），
+#     其他 600040001~8 是分项检测（四轮/转角/灯光/侧滑…），不能当整车台数。
+#   · 剔除未来时间的脏数据（实测 1,014 条，最大 2032-11-20）。
+#     边界必须用 DATE_ADD(CURDATE(), INTERVAL 1 DAY)，**不能用 NOW()**：
+#     Cube 的会话时区是 UTC，NOW() 比本地早 8 小时，会把当天记录一起滤掉（实测少 15 台）。
+#   · inspection_station 只有一个值 '1'，没有区分度，不做维度。
+- name: mom_offline_inspection
+  dataSource: mom
+  title: MOM 下线检测
+  sql: |
+    SELECT
+      vin,
+      inspection_station,
+      inspection_conclusion,
+      inspect_date,
+      repair_status,
+      inspect_man
+    FROM `deepway-mom`.qua_detection_line_inspection_records
+    WHERE inspect_type = '600040009'
+      AND inspect_date < DATE_ADD(CURDATE(), INTERVAL 1 DAY)
+      AND vin IS NOT NULL AND vin <> ''
+
+  dimensions:
+  - name: vin
+    title: 车身号
+    sql: vin
+    type: string
+  - name: inspection_station
+    title: 检验工位
+    description: '实测只有一个取值「1」，无区分度'
+    sql: inspection_station
+    type: string
+  - name: inspection_conclusion
+    title: 检验结论
+    description: '字典：600028001 = OK / 600028002 = NG'
+    sql: inspection_conclusion
+    type: string
+  - name: repair_status
+    title: 返修状态码
+    description: '字典 600008001~6：未返修/已返修/复检通过/复检未通过/检验通过/未提交'
+    sql: repair_status
+    type: string
+  - name: inspect_date
+    title: 检验时间
+    sql: inspect_date
+    type: time
+
+  measures:
+  - name: offline_inspect_cars
+    title: 下线检测台数
+    type: countDistinct
+    sql: vin
+    description: '下线检测工位完成检测的整车台数（总结果型去重 VIN）。实测全量 14,578 台。'
+    meta:
+      prd: 下线检测台数（对应 PRD 总检验产品数）
+      owner: MOM
+      source_table: deepway-mom.qua_detection_line_inspection_records
+      unit: 台
+      caveat: 仅统计总结果型（inspect_type=600040009），已剔除 1,014 条未来时间脏数据
+      synonyms: [下线检测台数, 下线检测数量, 总检验产品数, 检测台数]
+  - name: offline_ng_cars
+    title: 下线检测不合格台数
+    type: countDistinct
+    sql: "CASE WHEN {CUBE}.inspection_conclusion = '600028002' THEN {CUBE}.vin END"
+    description: '下线检测判 NG 的整车台数（去重 VIN）。实测全量 1 台。'
+    meta:
+      source_table: deepway-mom.qua_detection_line_inspection_records
+      unit: 台
+  - name: offline_pass_rate
+    title: 下线合格率
+    type: number
+    sql: |
+      100.0 * (1 - CAST(COUNT(DISTINCT CASE WHEN {CUBE}.inspection_conclusion = '600028002'
+                        THEN {CUBE}.vin END) AS DOUBLE)
+                   / NULLIF(COUNT(DISTINCT {CUBE}.vin), 0))
+    description: '下线合格率(%) = (1 - 下线检测 NG 台数 / 下线检测台数) × 100。业务已定按下线检测口径，实测全量 99.99%。注意与质量门口径的"一次合格率"（10.55%）不是一回事。'
+    meta:
+      prd: 一次合格率（改下线检测口径）
+      owner: MOM
+      unit: '%'
+      caliber: 下线检测总结果型，整车口径
+      synonyms: [下线合格率, 下线一次合格率, 检测合格率]

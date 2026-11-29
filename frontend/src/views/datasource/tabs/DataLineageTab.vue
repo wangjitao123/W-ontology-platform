@@ -14,6 +14,9 @@
         <span><b>{{ stats.actions }}</b> 动作</span>
         <span><b>{{ stats.bindsTo }}</b> 绑定</span>
         <span><b>{{ stats.reads }}</b> 读取</span>
+        <a-button size="small" :type="showFields ? 'primary' : 'default'" @click="toggleFields">
+          {{ showFields ? '隐藏字段级' : '显示字段级' }}
+        </a-button>
       </div>
     </div>
 
@@ -163,10 +166,13 @@ const detailEdges = computed(() => {
 
 onMounted(loadGraph)
 
+/** 是否显示字段级（指标 → 物理列 → 对象属性）。全量几百个节点，默认关闭。 */
+const showFields = ref(false)
+
 async function loadGraph() {
   loading.value = true
   try {
-    const data = await lineageApi.overview()
+    const data = await lineageApi.overview(showFields.value ? 'full' : 'coarse')
     graphCache.value = data
     nodeIndex.value = Object.fromEntries(data.nodes.map(n => [`${n.kind}:${n.id}`, n]))
     buildGraph(data)
@@ -175,6 +181,11 @@ async function loadGraph() {
   } finally {
     loading.value = false
   }
+}
+
+function toggleFields() {
+  showFields.value = !showFields.value
+  loadGraph()
 }
 
 function buildGraph(g: LineageGraph) {
@@ -253,15 +264,26 @@ function nodeLabel(ref: { kind: LineageNodeKind; id: string }) {
 }
 
 function kindLabel(k: LineageNodeKind) {
-  return ({ asset: '数据资产', object_type: '本体类型', action: '动作', rule: '规则' })[k] || k
+  return ({
+    asset: '数据资产', object_type: '本体类型', action: '动作', rule: '规则',
+    metric: '指标', column: '物理列', attribute: '对象属性',
+  })[k] || k
 }
 
 function kindTagColor(k: LineageNodeKind) {
-  return ({ asset: 'blue', object_type: 'purple', action: 'orange', rule: 'green' })[k] || 'default'
+  return ({
+    asset: 'blue', object_type: 'purple', action: 'orange', rule: 'green',
+    metric: 'cyan', column: 'default', attribute: 'gold',
+  })[k] || 'default'
 }
 
 function relationLabel(r: string) {
-  return ({ binds_to: '映射 (binds_to)', reads: '读取 (reads)', writes: '写入 (writes)', derives_from: '派生 (derives_from)' } as Record<string, string>)[r] || r
+  return ({
+    binds_to: '映射 (binds_to)', reads: '读取 (reads)', writes: '写入 (writes)',
+    derives_from: '派生 (derives_from)',
+    uses: '引用列 (uses)', belongs_to: '归属 (belongs_to)',
+    maps_to: '映射到属性 (maps_to)', bound_to: '绑定到对象 (bound_to)',
+  } as Record<string, string>)[r] || r
 }
 
 function extraLabel(k: string) {
@@ -269,6 +291,9 @@ function extraLabel(k: string) {
     name: '名称', alias: '别名', kind: '类型',
     connection_id: '连接 ID', connection_name: '所属连接', status: '状态',
     name_cn: '中文名', tier: '层级', entity_id: '所属实体', type: '类型',
+    // 字段级节点的附加信息
+    cube: 'Cube', member: '成员', table: '物理表', column: '物理列',
+    objectType: '对象类型',
   } as Record<string, string>)[k] || k
 }
 

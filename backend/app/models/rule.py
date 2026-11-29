@@ -46,6 +46,19 @@ class EntityAction(Base):
     impact_count: Mapped[int | None] = mapped_column(Integer)
     parameters_json: Mapped[list | None] = mapped_column(JSON)
     output_schema: Mapped[list | None] = mapped_column(JSON)
+
+    # ── 动作治理 ──────────────────────────────────────────────────
+    # 这三列是既有 schema（main.py 的启动迁移早就在建），只是模型此前没声明，
+    # 导致 file_import 里 `EntityAction(preconditions_json=...)` 会抛 TypeError。
+    # 前置条件：结构化条件列表，在目标对象属性上求值。
+    #   [{"field": "status", "operator": "==", "value": "退单"}]
+    preconditions_json: Mapped[list | None] = mapped_column(JSON)
+    # 效果/写回声明：既是"这个动作产出什么"，也是写回白名单
+    #   [{"property": "status", "operation": "set", "value": "已退款"}]
+    effects_json: Mapped[list | None] = mapped_column(JSON)
+    # 杂项元数据（AI 导入时的 reasoning_mode / permissions / audit 等）
+    action_meta_json: Mapped[dict | None] = mapped_column(JSON)
+
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, onupdate=datetime.utcnow)
 

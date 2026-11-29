@@ -1,0 +1,535 @@
+# 本文件由 build_cube_model.py 从 finance_semantic.yaml 自动生成
+# 不要手改 —— 改 finance_semantic.yaml 然后重跑生成脚本
+
+cubes:
+- name: finance_summary
+  title: 财务指标月度汇总
+  description: 财务指标月度汇总（粒度：报表期间 × 全集团（每期一行））
+  sql: SELECT * FROM dwh_dws.dws_cdep_financial_indicator_month
+  dimensions:
+  - name: period
+    title: 报表期间
+    sql: period
+    type: string
+    description: 格式 YYYY-MM，如 2026-07
+  - name: periodDate
+    title: 报表期间(日期型)
+    sql: STR_TO_DATE(CONCAT(period, '-01'), '%Y-%m-%d')
+    type: time
+    description: 由 period 派生的 DATE，时间智能（趋势/区间）用这个
+  - name: year
+    title: 年份
+    sql: year
+    type: number
+    description: 年份
+  - name: month
+    title: 月份
+    sql: month
+    type: number
+    description: 月份
+  measures:
+  - name: total_assets
+    title: 资产总额
+    sql: total_assets / 100000000
+    type: sum
+    description: 资产总额（亿元），企业拥有或控制的全部经济资源 ｜ 单位：亿元
+    meta:
+      synonyms:
+      - 总资产
+      - 资产规模
+      - 资产总计
+  - name: total_liabilities
+    title: 负债总额
+    sql: total_liabilities / 100000000
+    type: sum
+    description: 负债总额（亿元），企业需偿还的全部债务 ｜ 单位：亿元
+    meta:
+      synonyms:
+      - 总负债
+      - 负债规模
+      - 负债合计
+  - name: revenue_ytd
+    title: 本年营业收入
+    sql: revenue_ytd / 100000000
+    type: sum
+    description: 【本年累计口径】本年营业收入（亿元），当年累计实现的营业总收入 ｜ 单位：亿元
+    meta:
+      synonyms:
+      - 营收(本年)
+      - 收入(本年)
+      - 销售收入
+  - name: net_profit_ytd
+    title: 本年净利润
+    sql: net_profit_ytd / 100000000
+    type: sum
+    description: 【本年累计口径】本年净利润（亿元），当年累计税后净利润（负数=亏损）。单月口径请用 net_profit_month ｜ 单位：亿元
+    meta:
+      synonyms:
+      - 净利润(本年)
+      - 净利(本年)
+  - name: net_profit_month
+    title: 本月净利润
+    sql: net_profit_month / 10000
+    type: sum
+    description: 【单月口径】本月净利润（万元），当月实现的税后净利润（负数=亏损）｜ 单位：万元
+    meta:
+      synonyms:
+      - 净利润(本月)
+      - 当月净利润
+  - name: revenue_month
+    title: 本月营业收入
+    sql: revenue_month / 10000
+    type: sum
+    description: 【单月口径】本月营业收入（万元），当月实现的营业总收入 ｜ 单位：万元
+    meta:
+      synonyms:
+      - 营收(本月)
+      - 本月收入
+      - 当月营收
+  - name: operating_cost_month
+    title: 本月营业成本
+    sql: operating_cost_month / 10000
+    type: sum
+    description: 【单月口径】本月营业成本（万元），当月发生的营业成本 ｜ 单位：万元
+    meta:
+      synonyms:
+      - 成本(本月)
+      - 本月成本
+      - 营业成本(本月)
+  - name: debt_ratio
+    title: 资产负债率
+    sql: debt_ratio * 100
+    type: sum
+    description: 资产负债率（%），负债占总资产的比例 ｜ 单位：%
+    meta:
+      synonyms:
+      - 负债率
+      - 杠杆率
+      - 资产负债比
+  - name: interest_bearing_ratio
+    title: 有息负债率
+    sql: interest_bearing_ratio * 100
+    type: sum
+    description: 有息负债率（%），有息负债占总资产比例 ｜ 单位：%
+    meta:
+      synonyms:
+      - 有息负债比
+      - 计息负债率
+  - name: current_ratio
+    title: 流动比率
+    sql: current_ratio
+    type: sum
+    description: 流动比率（倍），流动资产对流动负债的覆盖倍数 ｜ 单位：倍
+    meta:
+      synonyms:
+      - 流动比
+      - 短期偿债能力
+  - name: quick_ratio
+    title: 速动比率
+    sql: quick_ratio
+    type: sum
+    description: 速动比率（倍），剔除存货后的流动资产覆盖倍数 ｜ 单位：倍
+    meta:
+      synonyms:
+      - 速动比
+      - 酸性测试比率
+  - name: ar_turnover_days
+    title: 应收账款周转天数
+    sql: ar_turnover_days
+    type: sum
+    description: 应收账款周转天数（天），应收从发生到收回的平均天数 ｜ 单位：天
+    meta:
+      synonyms:
+      - DSO
+      - 回款天数
+      - 应收周转天数
+  - name: inventory_turnover_days
+    title: 存货周转天数
+    sql: inventory_turnover_days
+    type: sum
+    description: 存货周转天数（天），存货从入库到出库的平均天数 ｜ 单位：天
+    meta:
+      synonyms:
+      - 存货周转
+      - 库存天数
+  - name: ap_turnover_days
+    title: 应付账款周转天数
+    sql: ap_turnover_days
+    type: sum
+    description: 应付账款周转天数（天），应付从发生到支付的平均天数 ｜ 单位：天
+    meta:
+      synonyms:
+      - 应付周转天数
+      - 付款天数
+  - name: cash_cycle_days
+    title: 营运资金循环天数
+    sql: cash_cycle_days
+    type: sum
+    description: 营运资金循环天数（天）= 应收周转天数+存货周转天数-应付周转天数 ｜ 单位：天
+    meta:
+      synonyms:
+      - 资金循环
+      - 现金周期
+      - 营运资金周期
+  - name: gross_margin_month
+    title: 毛利率(本月)%
+    sql: gross_margin_month * 100
+    type: sum
+    description: 【单月口径】毛利率(本月)%，(营业收入-营业成本)/营业收入 ｜ 单位：%
+    meta:
+      synonyms:
+      - 毛利率(本月)
+      - 毛利占比(本月)
+  - name: operating_margin_month
+    title: 营业利润率(本月)%
+    sql: operating_margin_month * 100
+    type: sum
+    description: 【单月口径】营业利润率(本月)%，营业利润/营业收入 ｜ 单位：%
+    meta:
+      synonyms:
+      - 营业利润率(本月)
+      - 经营利润率(本月)
+  - name: net_margin_month
+    title: 净利率(本月)%
+    sql: net_margin_month * 100
+    type: sum
+    description: 【单月口径】净利率(本月)%，净利润/营业收入 ｜ 单位：%
+    meta:
+      synonyms:
+      - 净利率(本月)
+      - 净利润率(本月)
+  - name: admin_expense_ratio_month
+    title: 管理费用占比(本月)%
+    sql: admin_expense_ratio_month * 100
+    type: sum
+    description: 【单月口径】管理费用占比(本月)%，管理费用/营业收入 ｜ 单位：%
+    meta:
+      synonyms:
+      - 管理费占比(本月)
+      - 管理费率(本月)
+  - name: selling_expense_ratio_month
+    title: 销售费用占比(本月)%
+    sql: selling_expense_ratio_month * 100
+    type: sum
+    description: 【单月口径】销售费用占比(本月)%，销售费用/营业收入 ｜ 单位：%
+    meta:
+      synonyms:
+      - 销售费占比(本月)
+      - 营销费率(本月)
+  - name: rd_expense_ratio_month
+    title: 研发费用占比(本月)%
+    sql: rd_expense_ratio_month * 100
+    type: sum
+    description: 【单月口径】研发费用占比(本月)%，研发费用/营业收入 ｜ 单位：%
+    meta:
+      synonyms:
+      - 研发费占比(本月)
+      - 研发费率(本月)
+      - R&D占比(本月)
+  - name: three_expense_ratio_month
+    title: 三费合计占比(本月)%
+    sql: three_expense_ratio_month * 100
+    type: sum
+    description: 【单月口径】三费合计占比(本月)%，(管理费用+销售费用+研发费用)/营业收入 ｜ 单位：%
+    meta:
+      synonyms:
+      - 三费占比(本月)
+      - 期间费用率(本月)
+  - name: gross_margin_ytd
+    title: 毛利率(本年)%
+    sql: gross_margin_ytd * 100
+    type: sum
+    description: 【本年累计口径】毛利率(本年)%，本年累计毛利率 ｜ 单位：%
+    meta:
+      synonyms:
+      - 毛利率(本年)
+      - 毛利率(累计)
+  - name: operating_margin_ytd
+    title: 营业利润率(本年)%
+    sql: operating_margin_ytd * 100
+    type: sum
+    description: 【本年累计口径】营业利润率(本年)% ｜ 单位：%
+    meta:
+      synonyms:
+      - 营业利润率(本年)
+      - 经营利润率(本年)
+  - name: net_margin_ytd
+    title: 净利率(本年)%
+    sql: net_margin_ytd * 100
+    type: sum
+    description: 【本年累计口径】净利率(本年)% ｜ 单位：%
+    meta:
+      synonyms:
+      - 净利率(本年)
+      - 净利润率(本年)
+  - name: admin_expense_ratio_ytd
+    title: 管理费用占比(本年)%
+    sql: admin_expense_ratio_ytd * 100
+    type: sum
+    description: 【本年累计口径】管理费用占比(本年)% ｜ 单位：%
+    meta:
+      synonyms:
+      - 管理费占比(本年)
+      - 管理费率(本年)
+  - name: selling_expense_ratio_ytd
+    title: 销售费用占比(本年)%
+    sql: selling_expense_ratio_ytd * 100
+    type: sum
+    description: 【本年累计口径】销售费用占比(本年)% ｜ 单位：%
+    meta:
+      synonyms:
+      - 销售费占比(本年)
+      - 营销费率(本年)
+  - name: rd_expense_ratio_ytd
+    title: 研发费用占比(本年)%
+    sql: rd_expense_ratio_ytd * 100
+    type: sum
+    description: 【本年累计口径】研发费用占比(本年)% ｜ 单位：%
+    meta:
+      synonyms:
+      - 研发费占比(本年)
+      - 研发投入比
+  - name: three_expense_ratio_ytd
+    title: 三费合计占比(本年)%
+    sql: three_expense_ratio_ytd * 100
+    type: sum
+    description: 【本年累计口径】三费合计占比(本年)% ｜ 单位：%
+    meta:
+      synonyms:
+      - 三费占比(本年)
+      - 期间费用率(本年)
+  - name: cf_operate_net
+    title: 经营性现金流净额
+    sql: cf_operate_net / 10000
+    type: sum
+    description: 经营性现金流净额（万元），经营活动现金流入减流出，反映主业造血能力 ｜ 单位：万元
+    meta:
+      synonyms:
+      - 经营现金流
+      - 经营净现金流
+  - name: cf_invest_net
+    title: 投资性现金流净额
+    sql: cf_invest_net / 10000
+    type: sum
+    description: 投资性现金流净额（万元），投资活动现金流入减流出 ｜ 单位：万元
+    meta:
+      synonyms:
+      - 投资现金流
+      - 投资净现金流
+  - name: cf_finance_net
+    title: 筹资性现金流净额
+    sql: cf_finance_net / 10000
+    type: sum
+    description: 筹资性现金流净额（万元），筹资活动现金流入减流出 ｜ 单位：万元
+    meta:
+      synonyms:
+      - 筹资现金流
+      - 融资净现金流
+  - name: cf_net_increase
+    title: 现金净增加额
+    sql: cf_net_increase / 10000
+    type: sum
+    description: 现金净增加额（万元），三类活动净现金流合计 ｜ 单位：万元
+    meta:
+      synonyms:
+      - 现金净额
+      - 现金变动
+      - 现金增减
+  - name: cf_operate_inflow
+    title: 经营活动现金流入
+    sql: cf_operate_inflow / 10000
+    type: sum
+    description: 经营活动现金流入（万元），经营活动收到的现金 ｜ 单位：万元
+    meta:
+      synonyms:
+      - 经营现金流入
+  - name: cf_operate_outflow
+    title: 经营活动现金流出
+    sql: cf_operate_outflow / 10000
+    type: sum
+    description: 经营活动现金流出（万元），经营活动支出的现金 ｜ 单位：万元
+    meta:
+      synonyms:
+      - 经营现金流出
+  - name: cf_invest_inflow
+    title: 投资活动现金流入
+    sql: cf_invest_inflow / 10000
+    type: sum
+    description: 投资活动现金流入（万元） ｜ 单位：万元
+    meta:
+      synonyms:
+      - 投资现金流入
+  - name: cf_invest_outflow
+    title: 投资活动现金流出
+    sql: cf_invest_outflow / 10000
+    type: sum
+    description: 投资活动现金流出（万元） ｜ 单位：万元
+    meta:
+      synonyms:
+      - 投资现金流出
+  - name: cf_finance_inflow
+    title: 筹资活动现金流入
+    sql: cf_finance_inflow / 10000
+    type: sum
+    description: 筹资活动现金流入（万元） ｜ 单位：万元
+    meta:
+      synonyms:
+      - 筹资现金流入
+      - 融资流入
+  - name: cf_finance_outflow
+    title: 筹资活动现金流出
+    sql: cf_finance_outflow / 10000
+    type: sum
+    description: 筹资活动现金流出（万元） ｜ 单位：万元
+    meta:
+      synonyms:
+      - 筹资现金流出
+      - 融资流出
+  - name: cost_structure_selling_ratio_month
+    title: 费用结构-销售费用占比(本月)%
+    sql: selling_expense_month / NULLIF(selling_expense_month + admin_expense_month + rd_expense_month + finance_expense_month, 0) * 100
+    type: avg
+    description: 【单月口径】费用结构-销售费用占比(本月)%，销售费用占四费合计的比例（AI组合计算字段） ｜ 单位：%
+    meta:
+      synonyms:
+      - 销售费结构占比
+  - name: cost_structure_admin_ratio_month
+    title: 费用结构-管理费用占比(本月)%
+    sql: admin_expense_month / NULLIF(selling_expense_month + admin_expense_month + rd_expense_month + finance_expense_month, 0) * 100
+    type: avg
+    description: 【单月口径】费用结构-管理费用占比(本月)% ｜ 单位：%
+    meta:
+      synonyms:
+      - 管理费结构占比
+  - name: cost_structure_rd_ratio_month
+    title: 费用结构-研发费用占比(本月)%
+    sql: rd_expense_month / NULLIF(selling_expense_month + admin_expense_month + rd_expense_month + finance_expense_month, 0) * 100
+    type: avg
+    description: 【单月口径】费用结构-研发费用占比(本月)% ｜ 单位：%
+    meta:
+      synonyms:
+      - 研发费结构占比
+  - name: cost_structure_finance_ratio_month
+    title: 费用结构-财务费用占比(本月)%
+    sql: finance_expense_month / NULLIF(selling_expense_month + admin_expense_month + rd_expense_month + finance_expense_month, 0) * 100
+    type: avg
+    description: 【单月口径】费用结构-财务费用占比(本月)% ｜ 单位：%
+    meta:
+      synonyms:
+      - 财务费结构占比
+  - name: cost_structure_selling_ratio_ytd
+    title: 费用结构-销售费用占比(本年)%
+    sql: selling_expense_ytd / NULLIF(selling_expense_ytd + admin_expense_ytd + rd_expense_ytd + finance_expense_ytd, 0) * 100
+    type: avg
+    description: 【本年累计口径】费用结构-销售费用占比(本年)% ｜ 单位：%
+    meta:
+      synonyms:
+      - 销售费结构占比(本年)
+  - name: cost_structure_admin_ratio_ytd
+    title: 费用结构-管理费用占比(本年)%
+    sql: admin_expense_ytd / NULLIF(selling_expense_ytd + admin_expense_ytd + rd_expense_ytd + finance_expense_ytd, 0) * 100
+    type: avg
+    description: 【本年累计口径】费用结构-管理费用占比(本年)% ｜ 单位：%
+    meta:
+      synonyms:
+      - 管理费结构占比(本年)
+  - name: cost_structure_rd_ratio_ytd
+    title: 费用结构-研发费用占比(本年)%
+    sql: rd_expense_ytd / NULLIF(selling_expense_ytd + admin_expense_ytd + rd_expense_ytd + finance_expense_ytd, 0) * 100
+    type: avg
+    description: 【本年累计口径】费用结构-研发费用占比(本年)% ｜ 单位：%
+    meta:
+      synonyms:
+      - 研发费结构占比(本年)
+  - name: cost_structure_finance_ratio_ytd
+    title: 费用结构-财务费用占比(本年)%
+    sql: finance_expense_ytd / NULLIF(selling_expense_ytd + admin_expense_ytd + rd_expense_ytd + finance_expense_ytd, 0) * 100
+    type: avg
+    description: 【本年累计口径】费用结构-财务费用占比(本年)% ｜ 单位：%
+    meta:
+      synonyms:
+      - 财务费结构占比(本年)
+  - name: cf_inflow_structure_operating_pct
+    title: 现金流流入结构-经营性占比%
+    sql: cf_operate_inflow / NULLIF(cf_operate_inflow + cf_invest_inflow + cf_finance_inflow, 0) * 100
+    type: avg
+    description: 现金流流入结构-经营性占比%，经营活动现金流入占三者合计的比例 ｜ 单位：%
+    meta:
+      synonyms:
+      - 经营流入占比
+  - name: cf_inflow_structure_invest_pct
+    title: 现金流流入结构-投资性占比%
+    sql: cf_invest_inflow / NULLIF(cf_operate_inflow + cf_invest_inflow + cf_finance_inflow, 0) * 100
+    type: avg
+    description: 现金流流入结构-投资性占比% ｜ 单位：%
+    meta:
+      synonyms:
+      - 投资流入占比
+  - name: cf_inflow_structure_finance_pct
+    title: 现金流流入结构-筹资性占比%
+    sql: cf_finance_inflow / NULLIF(cf_operate_inflow + cf_invest_inflow + cf_finance_inflow, 0) * 100
+    type: avg
+    description: 现金流流入结构-筹资性占比% ｜ 单位：%
+    meta:
+      synonyms:
+      - 筹资流入占比
+  - name: cf_outflow_structure_operating_pct
+    title: 现金流流出结构-经营性占比%
+    sql: cf_operate_outflow / NULLIF(cf_operate_outflow + cf_invest_outflow + cf_finance_outflow, 0) * 100
+    type: avg
+    description: 现金流流出结构-经营性占比% ｜ 单位：%
+    meta:
+      synonyms:
+      - 经营流出占比
+  - name: cf_outflow_structure_invest_pct
+    title: 现金流流出结构-投资性占比%
+    sql: cf_invest_outflow / NULLIF(cf_operate_outflow + cf_invest_outflow + cf_finance_outflow, 0) * 100
+    type: avg
+    description: 现金流流出结构-投资性占比% ｜ 单位：%
+    meta:
+      synonyms:
+      - 投资流出占比
+  - name: cf_outflow_structure_finance_pct
+    title: 现金流流出结构-筹资性占比%
+    sql: cf_finance_outflow / NULLIF(cf_operate_outflow + cf_invest_outflow + cf_finance_outflow, 0) * 100
+    type: avg
+    description: 现金流流出结构-筹资性占比% ｜ 单位：%
+    meta:
+      synonyms:
+      - 筹资流出占比
+  - name: selling_expense_month
+    title: 销售费用(本月)
+    sql: selling_expense_month / 10000
+    type: sum
+    description: 本月销售费用绝对值（万元）；费用占比的分母项 ｜ 单位：万元
+    meta:
+      synonyms:
+      - 销售费用
+      - 本月销售费用
+  - name: admin_expense_month
+    title: 管理费用(本月)
+    sql: admin_expense_month / 10000
+    type: sum
+    description: 本月管理费用绝对值（万元） ｜ 单位：万元
+    meta:
+      synonyms:
+      - 管理费用
+      - 本月管理费用
+  - name: rd_expense_month
+    title: 研发费用(本月)
+    sql: rd_expense_month / 10000
+    type: sum
+    description: 本月研发费用绝对值（万元） ｜ 单位：万元
+    meta:
+      synonyms:
+      - 研发费用
+      - 本月研发费用
+  - name: finance_expense_month
+    title: 财务费用(本月)
+    sql: finance_expense_month / 10000
+    type: sum
+    description: 本月财务费用绝对值（万元） ｜ 单位：万元
+    meta:
+      synonyms:
+      - 财务费用
+      - 本月财务费用

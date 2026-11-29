@@ -84,9 +84,16 @@ class MySQLConnector:
         cur = conn.cursor()
         cur.execute(sql)
         columns = [desc[0] for desc in cur.description] if cur.description else []
-        rows = [list(row) for row in cur.fetchall()]
+        # DML 没有结果集：description 为 None，fetchall() 会抛错。用 rowcount。
+        if cur.description is None:
+            rows, affected = [], cur.rowcount
+        else:
+            rows, affected = [list(row) for row in cur.fetchall()], None
         cur.close()
-        return {"columns": columns, "rows": rows, "rowCount": len(rows)}
+        return {
+            "columns": columns, "rows": rows,
+            "rowCount": affected if affected is not None else len(rows),
+        }
 
     def execute_sql_with_params(self, conn: Any, sql: str, params: dict) -> dict:
         from app.connectors._param_style import to_pyformat
@@ -94,6 +101,13 @@ class MySQLConnector:
         cur = conn.cursor()
         cur.execute(rendered, args)
         columns = [desc[0] for desc in cur.description] if cur.description else []
-        rows = [list(row) for row in cur.fetchall()]
+        # 同上：DML 没有结果集，不能 fetchall()
+        if cur.description is None:
+            rows, affected = [], cur.rowcount
+        else:
+            rows, affected = [list(row) for row in cur.fetchall()], None
         cur.close()
-        return {"columns": columns, "rows": rows, "rowCount": len(rows)}
+        return {
+            "columns": columns, "rows": rows,
+            "rowCount": affected if affected is not None else len(rows),
+        }

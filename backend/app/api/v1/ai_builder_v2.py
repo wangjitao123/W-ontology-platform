@@ -1,7 +1,7 @@
 """AI Builder V2 API — 主题域下钻式本体构建"""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -67,12 +67,20 @@ def recommend_tables(req: RecommendTablesRequest, db: Session = Depends(get_db))
 
 @router.get("/documents")
 def list_documents(prefix: str = ""):
-    return {"documents": minio_docs.list_documents(prefix)}
+    try:
+        return {"documents": minio_docs.list_documents(prefix)}
+    except minio_docs.StorageUnavailable as e:
+        # 对象存储没部署时如实报 503，而不是让请求挂几分钟或返回空列表。
+        # 空列表会让 UI 显示"没有文档"，掩盖真实原因。
+        raise HTTPException(status_code=503, detail=e.message) from None
 
 
 @router.get("/documents/content")
 def get_document_content(key: str = Query(...)):
-    content = minio_docs.get_document_content(key)
+    try:
+        content = minio_docs.get_document_content(key)
+    except minio_docs.StorageUnavailable as e:
+        raise HTTPException(status_code=503, detail=e.message) from None
     return {"key": key, "content": content[:5000]}
 
 

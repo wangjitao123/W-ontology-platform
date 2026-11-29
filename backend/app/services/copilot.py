@@ -1,6 +1,6 @@
 """
 AI Copilot 服务 — 本体感知的智能对话
-- 使用 OpenAI 兼容接口调用 Claude 中转站
+- 使用 OpenAI 兼容接口调用大模型（默认 DeepSeek，可由 .env / 模型配置覆盖）
 - 自动将本体 schema + 关系图注入 system prompt
 - 支持 SSE 流式响应
 """
@@ -132,7 +132,8 @@ SYSTEM_PROMPT = """你是"本体智能副驾"，一个专注于电信业务本�
 
 def chat_stream(messages: list[dict], db: Session, entity_id: str | None = None):
     """流式对话，返回 SSE 事件生成器"""
-    client = get_llm_client()
+    # 注意：client 与 model 必须来自同一配置源，否则会用 A 家的端点发 B 家的模型名
+    client = get_llm_client(db=db)
     context = build_ontology_context(db, entity_id)
     system_msg = SYSTEM_PROMPT.format(ontology_context=context)
 
@@ -155,7 +156,8 @@ def chat_stream(messages: list[dict], db: Session, entity_id: str | None = None)
 
 def chat_sync(messages: list[dict], db: Session, entity_id: str | None = None) -> str:
     """非流式对话，返回完整响应"""
-    client = get_llm_client()
+    # 与 chat_stream 保持一致：client 与 model 同源
+    client = get_llm_client(db=db)
     context = build_ontology_context(db, entity_id)
     system_msg = SYSTEM_PROMPT.format(ontology_context=context)
 

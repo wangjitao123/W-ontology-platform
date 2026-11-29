@@ -38,6 +38,49 @@ def _extract_json(text: str) -> str:
     return text
 
 
+def _to_ui_shape(ontology: dict) -> dict:
+    """把校验后的本体（name_cn/attributes/from_entity…）转成前端与映射服务约定的形状
+    （displayName/properties/source/target），与 ai_builder_v2 的输出保持一致。
+
+    历史 bug：doc-builder 之前直接吐出 snake_case，导致
+    - 前端本体草稿卡片显示为空
+    - ontology_mapping_service._build_ontology_summary 读取 r['source'] 抛 KeyError，
+      SSE 流被异常中断，前端停在"正在筛选候选表..."不动
+    """
+    entities = []
+    for e in ontology.get("entities", []) or []:
+        properties = []
+        for a in e.get("attributes") or e.get("properties") or []:
+            properties.append({
+                "name": a.get("name"),
+                "displayName": a.get("display_name") or a.get("displayName") or a.get("name"),
+                "type": a.get("type", "string"),
+                "required": bool(a.get("required", False)),
+                "description": a.get("description", ""),
+            })
+        entities.append({
+            "name": e.get("name"),
+            "displayName": e.get("name_cn") or e.get("displayName") or e.get("name"),
+            "tier": e.get("tier", 3),
+            "description": e.get("description", ""),
+            "properties": properties,
+        })
+
+    relations = []
+    for r in ontology.get("relations", []) or []:
+        relations.append({
+            "name": r.get("name"),
+            "displayName": r.get("display_name") or r.get("displayName") or r.get("name"),
+            "source": r.get("from_entity") or r.get("source"),
+            "target": r.get("to_entity") or r.get("target"),
+            "cardinality": r.get("cardinality", "1:N"),
+            "relType": r.get("rel_type") or r.get("relType"),
+            "description": r.get("description", ""),
+        })
+
+    return {"entities": entities, "relations": relations}
+
+
 def _sanitize_docx(data: bytes) -> bytes:
     """Remove broken relationship entries (e.g. Target='../NULL') from docx archive."""
     import zipfile
@@ -198,6 +241,7 @@ def chat_stream(
             messages=messages,
             temperature=0.3,
             stream=True,
+            max_tokens=8192,  # 不设上限时输出会被默认值截断，JSON 尾部丢失 → 解析/校验必失败
         )
     except Exception as e:
         yield f"data: {json.dumps({'event': 'error', 'message': str(e)})}\n\n"
@@ -250,36 +294,47 @@ def chat_stream(
     if ontology_json:
         result, errors = validate_ontology_output(ontology_json)
         if result is not None:
-            session["current_ontology"] = result
-            yield f"data: {json.dumps({'event': 'ontology', 'data': result})}\n\n"
+            ui_ontology = _to_ui_shape(result)
+            session["current_ontology"] = ui_ontology
+            yield f"data: {json.dumps({'event': 'ontology', 'data': ui_ontology})}\n\n"
         else:
             yield f"data: {json.dumps({'event': 'validating', 'message': '正在校验修正输出...'})}\n\n"
-            client = _get_llm_client()
+            try:
+                client = _get_llm_client()
 
-            def retry_caller(retry_prompt: str) -> str:
-                resp = client.chat.completions.create(
-                    model=_get_model_name(),
-                    messages=[
-                        {"role": "system", "content": retry_prompt},
-                        {"role": "user", "content": "请输出修正后的完整JSON。"},
-                    ],
-                    temperature=0,
-                )
-                return resp.choices[0].message.content or ""
+                def retry_caller(retry_prompt: str) -> str:
+                    resp = client.chat.completions.create(
+                        model=_get_model_name(),
+                        messages=[
+                            {"role": "system", "content": retry_prompt},
+                            {"role": "user", "content": "请输出修正后的完整JSON。"},
+                        ],
+                        temperature=0,
+                        max_tokens=8192,
+                    )
+                    return resp.choices[0].message.content or ""
 
-            result, warnings = validate_and_retry(retry_caller, full_content, max_retries=5)
+                # 之前是 5 次，每次都重发完整输出，长文档下前端会长时间无任何反馈
+                result, warnings = validate_and_retry(retry_caller, full_content, max_retries=3)
+            except Exception as e:  # LLM 调用失败也要给出明确错误，不能让 SSE 静默断流
+                logger.exception("本体校验修正失败")
+                yield f"data: {json.dumps({'event': 'error', 'message': f'校验修正失败: {type(e).__name__}: {e}'})}\n\n"
+                result, warnings = None, str(e)
+
             if result is not None:
-                session["current_ontology"] = result
-                yield f"data: {json.dumps({'event': 'ontology', 'data': result})}\n\n"
+                ui_ontology = _to_ui_shape(result)
+                session["current_ontology"] = ui_ontology
+                yield f"data: {json.dumps({'event': 'ontology', 'data': ui_ontology})}\n\n"
                 if warnings:
                     yield f"data: {json.dumps({'event': 'validation_warning', 'message': warnings})}\n\n"
             else:
                 try:
                     fallback = json.loads(ontology_json)
-                    session["current_ontology"] = fallback
-                    yield f"data: {json.dumps({'event': 'ontology', 'data': fallback})}\n\n"
+                    ui_fallback = _to_ui_shape(fallback)
+                    session["current_ontology"] = ui_fallback
+                    yield f"data: {json.dumps({'event': 'ontology', 'data': ui_fallback})}\n\n"
                     yield f"data: {json.dumps({'event': 'validation_warning', 'message': '输出未完全通过校验，请人工检查'})}\n\n"
                 except json.JSONDecodeError:
-                    pass
+                    yield f"data: {json.dumps({'event': 'error', 'message': '模型输出不是合法 JSON，请重新发送或换文档重试'})}\n\n"
 
     yield "data: [DONE]\n\n"

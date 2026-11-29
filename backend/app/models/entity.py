@@ -21,6 +21,12 @@ class OntologyEntity(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     created_by: Mapped[str | None] = mapped_column(String(36))
     publish_config: Mapped[dict | None] = mapped_column(JSON)
+    # ── 语义层字段 ──
+    # 别名/同义词。同一业务对象在不同系统里叫法不同（"合同车辆" / "合同行"），
+    # 没有别名就做不了语义对齐，agent 也无法把用户口语对上概念。
+    aliases: Mapped[list | None] = mapped_column(JSON, default=list)
+    # 权威程度：high = 经数据验证；medium = 推断；low = 待确认
+    confidence: Mapped[str] = mapped_column(String(10), default="medium")
 
     attributes: Mapped[list["EntityAttribute"]] = relationship(back_populates="entity", cascade="all, delete-orphan")
     rules: Mapped[list["BusinessRule"]] = relationship(back_populates="entity", cascade="all, delete-orphan")
@@ -42,5 +48,17 @@ class EntityAttribute(Base):
     source_table: Mapped[str | None] = mapped_column(String(200))
     source_field: Mapped[str | None] = mapped_column(String(200))
     data_status: Mapped[str] = mapped_column(String(20), default="未确认来源")
+
+    # ── 语义层字段（映射的"怎么算"语义，光有表.列不够）──
+    # 粒度：这一列是哪个粒度上的值（如"合同×产品组合"、"物料×工厂×快照日"）。
+    # 粒度说错会导致跨维度重复累加。
+    grain: Mapped[str | None] = mapped_column(String(300))
+    # 聚合语义：能不能 sum / 必须去重后再加 / 只能取最新。
+    # 这是本轮踩过的坑：库龄表跨天直接 SUM 会重复计算同一天的数据。
+    aggregation_semantics: Mapped[str | None] = mapped_column(String(300))
+    # 映射的隐含过滤：取这一列时必须附带的口径条件（如 sign_state=4）。
+    semantic_filter: Mapped[str | None] = mapped_column(String(500))
+    # 置信度：high / medium / low
+    confidence: Mapped[str] = mapped_column(String(10), default="medium")
 
     entity: Mapped["OntologyEntity"] = relationship(back_populates="attributes")

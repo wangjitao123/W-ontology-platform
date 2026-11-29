@@ -13,6 +13,7 @@ from app.core.deps import get_current_user
 from app.models.user import User
 from app.services.audit import write_audit
 from app.services.action_executors import get_executor, get_all_type_info
+from app.services.action_governance import ActionBlocked, govern
 
 router = APIRouter(prefix="/actions", tags=["actions"])
 
@@ -145,6 +146,32 @@ def delete_action(
     repo.commit()
 
 
+@router.post("/{action_id}/validate")
+def validate_action(
+    action_id: str,
+    data: ActionExecuteRequest | None = None,
+    db: Session = Depends(get_db),
+) -> dict:
+    """只跑治理三道闸，不执行动作。
+
+    用于前端在"确认执行"前预检：必填参数是否齐、前置条件是否满足、
+    写回属性是否在白名单内。
+    """
+    repo = ActionRepository(db)
+    action = repo.get_by_id(action_id)
+    if not action:
+        raise HTTPException(status_code=404, detail="动作不存在")
+
+    try:
+        return govern(
+            db, action,
+            data.params if data else {},
+            data.object_key if data else None,
+        )
+    except ActionBlocked as e:
+        return {"ok": False, **e.to_detail()}
+
+
 @router.post("/{action_id}/execute", response_model=ActionExecuteResult)
 async def execute_action(
     action_id: str,
@@ -156,14 +183,29 @@ async def execute_action(
     action = repo.get_by_id(action_id)
     if not action:
         raise HTTPException(status_code=404, detail="动作不存在")
-    if action.status != "active":
-        raise HTTPException(status_code=400, detail="动作未激活")
 
     params = data.params if data else {}
+    object_key = data.object_key if data else None
     dry_run = data.dry_run if data else False
 
+    # ── 三道闸：参数校验 → 前置条件 → 写回白名单 ──
+    # 未通过时一律不进入执行器，避免"校验归校验、执行归执行"的漏洞。
+    try:
+        report = govern(db, action, params, object_key)
+    except ActionBlocked as e:
+        raise HTTPException(status_code=400, detail=e.to_detail())
+
+    # 用规范化后的参数执行（已套用默认值、已做类型转换）；
+    # object_key 一并透传，写回类执行器靠它定位目标实例。
+    exec_params = dict(report["params"])
+    if object_key:
+        exec_params.setdefault("object_key", object_key)
+    # 动作上下文：`__` 前缀表示内部键，供 notification 等执行器追溯来源
+    exec_params.setdefault("__action_id", action.id)
+    exec_params.setdefault("__action_name", action.name)
+
     executor = get_executor(action.action_type)
-    result = await executor.execute(action.type_config or {}, params, dry_run)
+    result = await executor.execute(action.type_config or {}, exec_params, dry_run)
 
     if not dry_run:
         action.impact_count = (action.impact_count or 0) + 1
@@ -172,7 +214,22 @@ async def execute_action(
             user_name=user.name if user else None,
             action="execute", target_type="action",
             target_id=action.id, target_name=action.name,
+            changes=[{
+                "field": "execution",
+                "oldValue": None,
+                "newValue": {
+                    "objectKey": object_key,
+                    "params": exec_params,
+                    "success": result.success,
+                    "preconditions": report.get("preconditions"),
+                },
+            }],
         )
         repo.commit()
 
-    return ActionExecuteResult(success=result.success, message=result.message, output=result.output)
+    return ActionExecuteResult(
+        success=result.success,
+        message=result.message,
+        output=result.output,
+        governance=report,
+    )

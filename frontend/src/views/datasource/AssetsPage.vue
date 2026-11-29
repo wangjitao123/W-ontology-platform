@@ -29,16 +29,24 @@
                       allow-clear @search="reload" @change="reload" />
       <a-select v-model:value="domainFilter" placeholder="按 domain 过滤" allow-clear style="width:200px"
                 :options="domainOptions" @change="reload" />
+      <!-- 对象视图默认隐藏。
+           这 4 个 sql_view 不是真实的表/视图，而是对象类型在资产目录里的挂靠点：
+           没有自己的 SQL，数据由对象类型 config_json.source_sql（多表 UNION）抽出来，
+           没有固定列结构，也不能同步 Schema。放在列表里只会让人反复点进来看"为什么 0 列"。
+           功能不受影响——对象绑定仍然指向它们，只是默认不列出来。 -->
+      <a-checkbox v-if="objectViewCount > 0" v-model:checked="showObjectViews" class="ap-objview-toggle">
+        显示对象视图（{{ objectViewCount }}）
+      </a-checkbox>
       <span style="flex:1" />
       <a-segmented v-model:value="viewMode" :options="viewModeOptions" />
     </div>
 
     <!-- 卡片网格视图 -->
     <div v-if="viewMode === 'grid'">
-      <a-empty v-if="!store.loading && store.items.length === 0"
+      <a-empty v-if="!store.loading && displayItems.length === 0"
                description="暂无资产，点击「新建资产」开始登记" style="padding:64px 0" />
       <a-row v-else :gutter="[16, 16]">
-        <a-col v-for="record in store.items" :key="record.id" :xs="24" :sm="12" :lg="8" :xl="6">
+        <a-col v-for="record in displayItems" :key="record.id" :xs="24" :sm="12" :lg="8" :xl="6">
           <a-card hoverable class="ap-card" :body-style="{ padding: '16px' }" @click="openDetail(record)">
             <!-- 第一行：名称 + 类型 + 别名 + 状态 -->
             <div class="ap-card__row">
@@ -101,7 +109,7 @@
     </div>
 
     <!-- 列表视图（保留兼容） -->
-    <a-table v-else size="middle" :columns="columns" :data-source="store.items"
+    <a-table v-else size="middle" :columns="columns" :data-source="displayItems"
              :loading="store.loading" :pagination="{ pageSize: 20 }" row-key="id">
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'name'">
@@ -199,6 +207,22 @@ const docSubFilter = ref<string>('all')
 const search = ref('')
 const domainFilter = ref<string | undefined>(undefined)
 const viewMode = ref<'grid' | 'list'>('grid')
+
+// 对象视图默认隐藏（见工具栏注释）。真视图（locator 里有 sql）不算，照常显示。
+const showObjectViews = ref(false)
+
+/** 是否"对象视图"：kind=sql_view 但没有自己的 SQL */
+function isObjectView(a: Asset): boolean {
+  if (a.kind !== 'sql_view') return false
+  const loc = ((a as any).locator || {}) as Record<string, unknown>
+  return !loc.sql
+}
+
+const objectViewCount = computed(() => store.items.filter(isObjectView).length)
+
+const displayItems = computed(() =>
+  showObjectViews.value ? store.items : store.items.filter(a => !isObjectView(a)),
+)
 
 const viewModeOptions = [
   { label: '卡片', value: 'grid' },
@@ -344,6 +368,7 @@ onMounted(reload)
 .ap-spacer { flex: 1; }
 .ap-tabs { background: #fff; padding: 0 16px; border-radius: 8px; margin-bottom: 12px; }
 .ap-doc-filter { margin-bottom: 12px; }
+.ap-objview-toggle { font-size: 12.5px; }
 .ap-toolbar { display: flex; gap: 12px; padding: 12px 16px; background: #fff; border-radius: 8px; margin-bottom: 12px; align-items: center; }
 .ap-name { color: #1d4ed8; cursor: pointer; }
 .ap-name:hover { text-decoration: underline; }

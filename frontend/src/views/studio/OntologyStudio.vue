@@ -101,6 +101,8 @@
           :objects="tbox.objectTypes"
           :relations="tbox.linkTypes"
           :selected="selectedObject"
+          :abox-individuals="abox?.individuals ?? []"
+          :abox-links="abox?.links ?? []"
           @select="selectObject"
         />
         <StudioSemanticView

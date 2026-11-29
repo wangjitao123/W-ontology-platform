@@ -38,13 +38,47 @@ def _extract_json(text: str) -> str:
     return text
 
 
+def _normalize_ontology(ontology: dict) -> dict:
+    """兼容两种本体形状：前端约定的 displayName/properties/source/target 与
+    doc-builder 早期输出的 name_cn/attributes/from_entity/to_entity。"""
+    entities = []
+    for e in ontology.get("entities", []) or []:
+        props = []
+        for p in e.get("properties") or e.get("attributes") or []:
+            props.append({
+                **p,
+                "name": p.get("name"),
+                "displayName": p.get("displayName") or p.get("display_name") or p.get("name"),
+            })
+        entities.append({
+            **e,
+            "name": e.get("name"),
+            "displayName": e.get("displayName") or e.get("name_cn") or e.get("name"),
+            "properties": props,
+        })
+
+    relations = []
+    for r in ontology.get("relations", []) or []:
+        relations.append({
+            **r,
+            "name": r.get("name"),
+            "displayName": r.get("displayName") or r.get("display_name") or r.get("name"),
+            "source": r.get("source") or r.get("from_entity"),
+            "target": r.get("target") or r.get("to_entity"),
+        })
+
+    return {"entities": entities, "relations": relations}
+
+
 def _build_ontology_summary(ontology: dict) -> str:
     parts = []
     for e in ontology.get("entities", []):
-        props = ", ".join(p.get("displayName", p["name"]) for p in e.get("properties", []))
-        parts.append(f"- 实体: {e.get('displayName', e['name'])}({e['name']}), 属性: {props}")
+        props = ", ".join(p.get("displayName") or p.get("name", "") for p in e.get("properties", []) or e.get("attributes", []))
+        parts.append(f"- 实体: {e.get('displayName') or e.get('name_cn') or e.get('name')}({e.get('name')}), 属性: {props}")
     for r in ontology.get("relations", []):
-        parts.append(f"- 关系: {r.get('displayName', r['name'])} ({r['source']} → {r['target']})")
+        source = r.get("source") or r.get("from_entity")
+        target = r.get("target") or r.get("to_entity")
+        parts.append(f"- 关系: {r.get('displayName') or r.get('name')} ({source} → {target})")
     return "\n".join(parts)
 
 
@@ -194,7 +228,17 @@ def _merge_mapping_into_ontology(ontology: dict, mapping: dict) -> dict:
 
 
 def map_ontology_stream(ontology: dict, db: Session | None = None) -> Generator[str, None, None]:
-    ontology = copy.deepcopy(ontology)
+    """SSE 包装：任何异常都必须变成 error 事件，否则前端会永久停在"正在筛选候选表..."。"""
+    try:
+        yield from _map_ontology_stream_impl(ontology, db)
+    except Exception as e:
+        logger.exception("本体映射失败")
+        yield f"data: {json.dumps({'event': 'error', 'message': f'映射失败: {type(e).__name__}: {e}'})}\n\n"
+        yield "data: [DONE]\n\n"
+
+
+def _map_ontology_stream_impl(ontology: dict, db: Session | None = None) -> Generator[str, None, None]:
+    ontology = _normalize_ontology(copy.deepcopy(ontology))
 
     yield f"data: {json.dumps({'event': 'progress', 'stage': 'filtering', 'message': '正在筛选候选表...'})}\n\n"
 
@@ -202,6 +246,12 @@ def map_ontology_stream(ontology: dict, db: Session | None = None) -> Generator[
         all_tables = get_all_tables_summary(db)
     except Exception as e:
         yield f"data: {json.dumps({'event': 'error', 'message': f'数据资产服务不可用，请检查连接后重试: {e}'})}\n\n"
+        yield "data: [DONE]\n\n"
+        return
+
+    if not all_tables:
+        yield f"data: {json.dumps({'event': 'error', 'message': '没有可用的数据资产（需要先接入数据源并同步 DWD 表清单资产），无法做字段映射。可先跳过映射，或到「数据接入」配置连接与资产后重试。'})}\n\n"
+        yield "data: [DONE]\n\n"
         return
 
     ontology_summary = _build_ontology_summary(ontology)
@@ -236,6 +286,7 @@ def map_ontology_stream(ontology: dict, db: Session | None = None) -> Generator[
 
     if not candidate_table_names:
         yield f"data: {json.dumps({'event': 'error', 'message': '未能匹配到任何候选表，请检查数据资产或重试'})}\n\n"
+        yield "data: [DONE]\n\n"
         return
 
     yield f"data: {json.dumps({'event': 'progress', 'stage': 'mapping', 'message': '正在精确映射实体和字段...'})}\n\n"

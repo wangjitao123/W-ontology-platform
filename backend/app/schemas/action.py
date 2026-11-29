@@ -31,6 +31,10 @@ class ActionCreate(BaseModel):
     type_config: Optional[dict] = None
     parameters_json: Optional[list[ParameterDef]] = None
     output_schema: Optional[list[OutputFieldDef]] = None
+    # 治理：前置条件与写回声明
+    preconditions_json: Optional[list[dict]] = None
+    effects_json: Optional[list[dict]] = None
+    action_meta_json: Optional[dict] = None
     status: str = "active"
 
     @field_validator("category")
@@ -57,6 +61,9 @@ class ActionUpdate(BaseModel):
     type_config: Optional[dict] = None
     parameters_json: Optional[list[ParameterDef]] = None
     output_schema: Optional[list[OutputFieldDef]] = None
+    preconditions_json: Optional[list[dict]] = None
+    effects_json: Optional[list[dict]] = None
+    action_meta_json: Optional[dict] = None
     status: Optional[str] = None
 
 
@@ -71,6 +78,9 @@ class ActionOut(BaseModel):
     type_config: Optional[dict] = None
     parameters_json: Optional[list] = None
     output_schema: Optional[list] = None
+    preconditions_json: Optional[list] = None
+    effects_json: Optional[list] = None
+    action_meta_json: Optional[dict] = None
     status: str
     impact_count: Optional[int] = 0
     created_at: Optional[datetime] = None
@@ -81,6 +91,8 @@ class ActionOut(BaseModel):
 
 class ActionExecuteRequest(BaseModel):
     params: dict = {}
+    # 目标实例主键值：前置条件与写回校验在它的属性上求值
+    object_key: Optional[str] = None
     dry_run: bool = False
 
 
@@ -88,6 +100,8 @@ class ActionExecuteResult(BaseModel):
     success: bool
     message: str
     output: Optional[dict] = None
+    # 治理报告（参数规范化结果、每条前置条件的通过情况、写回白名单）
+    governance: Optional[dict] = None
 
 
 class ActionTypeInfo(BaseModel):
