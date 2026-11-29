@@ -1,0 +1,307 @@
+# 元枢（本体 + 语义层 + 指标层）+ Auto-Ontology + MinIO 全栈编排
+#
+# ┌─────────────────────────────────────────────────────────────────┐
+# │  浏览器 :${WEB_PORT}                                             │
+# │     │                                                            │
+# │  frontend (nginx)  ──/api──▶  backend (FastAPI :8001)            │
+# │                                  │                               │
+# │                    ┌─────────────┼──────────────┬─────────────┐   │
+# │                    ▼             ▼              ▼             ▼   │
+# │                 cube         auto-ontology   redis        minio  │
+# │               (:4000)          (:3001)      (:6379)     (:9000)  │
+# │                 │             ingestion                            │
+# │                 │              (:3002)                             │
+# │        ┌────────┴────────┐        │                               │
+# │        ▼                 ▼        ▼                               │
+# │   Doris(外部)        postgres(pgvector) ── 三库共用 ──────────────┘
+# │   销售/财务/库存      ├ auto_ontology      ← Auto-Ontology        │
+# │   /WMS 共 27 cube     ├ ontology_objects   ← 元枢对象库
+# │                       └ (默认库)           ← 其它
+# │        │
+# │        └──▶ MOM MySQL(外部, 生产只读从库) ← mom.yml 9 个 cube
+# └─────────────────────────────────────────────────────────────────┘
+#
+# 端口约定：只有前端（和可选的 Auto-Ontology Web）对全网开放，
+# 其余默认只绑 127.0.0.1，需要局域网直连再改根 .env 里的 *_BIND。
+
+services:
+
+  # ══ 关系库（三方共用，必须带 pgvector —— Auto-Ontology 的语义检索依赖它）══
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: ontology-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      ONTOLOGY_DB_NAME: ${ONTOLOGY_DB_NAME:-ontology_objects}
+      TZ: Asia/Shanghai
+    ports:
+      - "${POSTGRES_BIND:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init/01-init.sh:/docker-entrypoint-initdb.d/01-init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # ══ 缓存（后端监控采集用；不配也能起，只是监控页少数据）══
+  redis:
+    image: redis:7-alpine
+    container_name: ontology-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "900", "1"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # ══ 对象存储（AI 文档构建 / 知识库文件）══
+  # 官方镜像是 minio/minio；控制台在 :9001
+  minio:
+    image: minio/minio:latest
+    container_name: ontology-minio
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    ports:
+      - "${MINIO_BIND:-127.0.0.1}:${MINIO_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_BIND:-127.0.0.1}:${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # 一次性任务：建 bucket（幂等）
+  minio-init:
+    image: minio/mc:latest
+    container_name: ontology-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 ${MINIO_ROOT_USER} ${MINIO_ROOT_PASSWORD} &&
+      mc mb --ignore-existing local/${MINIO_BUCKET:-ontology-docs} &&
+      echo '[minio-init] bucket ready: ${MINIO_BUCKET:-ontology-docs}'"
+    restart: "no"
+
+  # ══ 指标层（Cube，双数据源：Doris + MOM MySQL）══
+  cube:
+    build:
+      context: .
+      dockerfile: docker/cube.Dockerfile
+    image: ontology-cube:latest
+    container_name: ontology-cube
+    restart: unless-stopped
+    env_file:
+      - ./src/cube-unified/cube/.env
+    environment:
+      TZ: Asia/Shanghai
+    ports:
+      - "${CUBE_BIND:-127.0.0.1}:${CUBE_PORT:-4000}:4000"
+    volumes:
+      # 模型目录共享：后端的「指标定义」会往 model/cubes/*.yml 写文件
+      - ./src/cube-unified/cube/model:/cube/model
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('http').get('http://127.0.0.1:4000/readyz',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 10s
+      retries: 30
+      start_period: 60s
+
+  # ══ 元枢后端 ══
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    image: ontology-backend:latest
+    container_name: ontology-backend
+    restart: unless-stopped
+    env_file:
+      - ./src/backend/.env
+    environment:
+      TZ: Asia/Shanghai
+      ONTOLOGY_DB_PATH: /data/ontology.db
+      DATABASE_URL: sqlite:////data/ontology.db
+      OBJECT_STORE_URL: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${ONTOLOGY_DB_NAME:-ontology_objects}
+      CUBE_API_URL: http://cube:4000
+      ADHOC_ENGINE_URL: http://auto-ontology:3001
+      CUBE_MODEL_DIR: /opt/cube/model/cubes
+      REDIS_URL: redis://redis:6379/0
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+      MINIO_BUCKET: ${MINIO_BUCKET:-ontology-docs}
+      STORAGE_BACKEND: minio
+    ports:
+      - "${BACKEND_BIND:-127.0.0.1}:${BACKEND_PORT:-8001}:8001"
+    volumes:
+      - ontology_data:/data
+      - ./src/cube-unified/cube/model:/opt/cube/model
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      cube:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8001/api/health || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 30
+      start_period: 40s
+
+  # ══ 前端（nginx：静态 + /api 反代）══
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+    image: ontology-frontend:latest
+    container_name: ontology-frontend
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  # ══ Auto-Ontology（临时分析引擎：NL→SQL）══
+  # 以下服务来自上游 docker-compose.yml，仅两处改动：
+  #   1. 去掉它自带的 postgres/pgadmin，指向本文件的共享实例
+  #   2. 所有 POSTGRES_HOST 指向 postgres
+  auto-ontology-migrate:
+    build:
+      context: ./src/auto-ontology
+      dockerfile: Dockerfile
+    image: auto-ontology:latest
+    container_name: auto-ontology-migrate
+    env_file:
+      - ./src/auto-ontology/.env
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      TZ: Asia/Shanghai
+    command: ["migrate"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  auto-ontology:
+    build:
+      context: ./src/auto-ontology
+      dockerfile: Dockerfile
+    image: auto-ontology:latest
+    container_name: auto-ontology
+    restart: unless-stopped
+    env_file:
+      - ./src/auto-ontology/.env
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      INGESTION_SERVICE_URL: http://ingestion-service:3002
+      TZ: Asia/Shanghai
+    ports:
+      - "${ADHOC_BIND:-127.0.0.1}:3001:3001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      auto-ontology-migrate:
+        condition: service_completed_successfully
+      ingestion-service:
+        condition: service_started
+
+  ingestion-service:
+    build:
+      context: ./src/auto-ontology
+      dockerfile: Dockerfile
+    image: auto-ontology:latest
+    container_name: auto-ontology-ingestion-service
+    restart: unless-stopped
+    command: ["ingestion_service"]
+    env_file:
+      - ./src/auto-ontology/.env
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      TZ: Asia/Shanghai
+    ports:
+      - "${ADHOC_INGEST_BIND:-127.0.0.1}:3002:3002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      auto-ontology-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:3002/health/live', timeout=3).status == 200 else 1)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  # ══ 可选：Auto-Ontology 自带 Web 界面 ══
+  # 元枢自己已有问数界面，只有想直接用 NVIDIA 那套 UI 时才开：
+  #   docker compose --profile adhoc-web up -d
+  frontend-migrate:
+    profiles: ["adhoc-web"]
+    build:
+      context: ./src/auto-ontology/frontend
+      dockerfile: Dockerfile
+      args:
+        PYTHON_API_URL: ${PYTHON_API_URL:-http://auto-ontology:3001}
+    image: auto-ontology-frontend:latest
+    container_name: auto-ontology-frontend-migrate
+    working_dir: /app/migrate
+    env_file:
+      - ./src/auto-ontology/.env
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+    command: ["sh", "prisma/migrate.sh"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  auto-ontology-frontend:
+    profiles: ["adhoc-web"]
+    build:
+      context: ./src/auto-ontology/frontend
+      dockerfile: Dockerfile
+      args:
+        PYTHON_API_URL: ${PYTHON_API_URL:-http://auto-ontology:3001}
+    image: auto-ontology-frontend:latest
+    container_name: auto-ontology-frontend
+    restart: unless-stopped
+    env_file:
+      - ./src/auto-ontology/.env
+    environment:
+      PYTHON_API_URL: ${PYTHON_API_URL:-http://auto-ontology:3001}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+    ports:
+      - "${ADHOC_WEB_PORT:-3000}:3000"
+    depends_on:
+      auto-ontology:
+        condition: service_started
+      frontend-migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:
+  ontology_data:
+  redis_data:
+  minio_data:

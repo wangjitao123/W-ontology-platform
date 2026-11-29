@@ -65,3 +65,6 @@ __pycache__/
 *.log
 _tmp_*.py
 backend/ontology.db
+
+# 部署包二进制（重建后替换同名文件，不累积历史）
+
