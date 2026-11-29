@@ -1,0 +1,57 @@
+diff --git a/auto_ontology/utils/llm_invoke.py b/auto_ontology/utils/llm_invoke.py
+index bc1694f2..8e8faaac 100644
+--- a/auto_ontology/utils/llm_invoke.py
++++ b/auto_ontology/utils/llm_invoke.py
+@@ -224,8 +224,14 @@ def _build_client(
+     OpenAI-family models (``openai/``, ``azure/``, ``aws/`` prefixes) go through
+     ``ChatOpenAI``, which supports structured output. Everything else uses
+     ``ChatNVIDIA``.
++
++    DeepSeek also goes through ``ChatOpenAI``: it speaks the OpenAI-compatible
++    protocol, but ``ChatNVIDIA`` does not honour ``with_structured_output(...,
++    method="json_mode")`` — it always sends ``response_format=json_schema``, which
++    DeepSeek rejects with ``400 This response_format type is unavailable now``.
++    ``ChatOpenAI`` does honour ``json_mode`` (``response_format=json_object``).
+     """
+-    if model.startswith(("openai/", "azure/", "aws/")):
++    if model.startswith(("openai/", "azure/", "aws/")) or "deepseek" in (base_url or "").lower():
+         from langchain_openai import ChatOpenAI
+ 
+         return ChatOpenAI(
+@@ -474,6 +480,17 @@ def _structured_output_kwargs(llm: BaseChatModel) -> dict:
+     """
+     if _is_claude(llm):
+         return {"method": "function_calling", "tool_choice": None}
++    # DeepSeek 只支持 response_format={"type":"json_object"}，不支持 json_schema
++    # （json_schema -> 400 "This response_format type is unavailable now"）。
++    # 但 json_mode 也不行：它会把 schema 塞进提示词，模型会把 schema 里的
++    # "type": "json_object" 当成真实字段抄进输出，而目标模型是 extra="forbid"，
++    # 于是报 "Extra inputs are not permitted"。
++    # DeepSeek 支持 tools/function calling，用它做结构化输出最干净。
++    # 客户端类因 provider 而异（ChatNVIDIA / ChatOpenAI），属性名两种都看。
++    _base = str(getattr(llm, "base_url", "") or getattr(llm, "openai_api_base", "") or "")
++    _model = str(getattr(llm, "model", "") or getattr(llm, "model_name", "") or "")
++    if "deepseek" in _base.lower() or "deepseek" in _model.lower():
++        return {"method": "function_calling"}
+     return {}
+ 
+ 
+diff --git a/auto_ontology/vdb/postgres.py b/auto_ontology/vdb/postgres.py
+index 68f48c08..c6fa6e7e 100644
+--- a/auto_ontology/vdb/postgres.py
++++ b/auto_ontology/vdb/postgres.py
+@@ -171,7 +171,13 @@ class PostgresVDB:
+ 
+         self._engine: Optional[PGEngine] = None
+         self._store: Optional[PGVectorStore] = None
+-        self.vector_size: Optional[int] = kwargs.get("vector_size", 2048)
++        # Vector width must match the embedding model. 2048 is the width of the
++        # default NVIDIA embedder; any other provider (e.g. bge-m3 at 1024) has to
++        # say so, otherwise the column is created wider than the vectors and every
++        # insert fails with a dimension mismatch.
++        self.vector_size: Optional[int] = kwargs.get("vector_size") or int(
++            os.environ.get("EMBED_DIMENSION", "2048")
++        )
+         # Resetting the database embeddings prior to ingestion
+         # In order to support without recreate:
+         # 1. The ingestion should return which tables/columns were added/updated/deleted

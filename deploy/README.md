@@ -1,5 +1,26 @@
 # 元枢（本体 + 语义层 + 指标层）· Auto-Ontology · MinIO 全栈部署包
 
+## 零、仓库里有什么、没有什么
+
+| 内容 | 在仓库 | 说明 |
+|---|---|---|
+| 平台自研代码（backend / frontend / cube 模型 / docs） | ✅ | 直接 clone 即可 |
+| 部署脚本、Dockerfile、compose、种子库 | ✅ | deploy/ 下 |
+| Auto-Ontology **本地改动**（Dockerfile 补丁 + patches + .env） | ✅ | deploy/auto-ontology/，只是叠加层 |
+| Auto-Ontology **上游源码**（29 MB，第三方） | ❌ | 用 ash deploy/fetch-auto-ontology.sh 拉取 |
+| 可交付 tar.gz（26 MB 二进制） | ❌ | 走 GitHub Release，或 ash deploy/build-package.sh 自建 |
+
+**别人拿到仓库后的最短路径**：
+
+```bash
+git clone <本仓库> && cd <仓库>
+bash deploy/build-package.sh          # 只装主体（不含临时分析引擎）
+# 或
+bash deploy/fetch-auto-ontology.sh    # 拉引擎源码（需能访问 github）
+AUTO_ONTOLOGY_DIR=../auto-ontology bash deploy/build-package.sh   # 含引擎
+```
+
+---
 > **获取可交付的 tar.gz 包**
 > 本仓库只保存部署包的**源码**（Dockerfile / compose / install.sh / 种子库）。
 > 二进制包请到 [Releases](../../releases) 下载 ontology-deploy-*.tar.gz；
