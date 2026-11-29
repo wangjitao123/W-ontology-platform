@@ -1,5 +1,11 @@
 # 元枢（本体 + 语义层 + 指标层）· Auto-Ontology · MinIO 全栈部署包
 
+> **获取可交付的 tar.gz 包**
+> 本仓库只保存部署包的**源码**（Dockerfile / compose / install.sh / 种子库）。
+> 二进制包请到 [Releases](../../releases) 下载 ontology-deploy-*.tar.gz；
+> 或在本机执行 ash deploy/build-package.sh 自行组装（产物含 app 代码，永远与仓库同版本）。
+
+---
 一句话：**一个 `docker compose up -d` 起全套**——问数平台 + 174 个已定义指标 + 44 条口径约束 + 临时分析引擎（NL→SQL）+ 对象存储。
 
 ---

@@ -68,3 +68,7 @@ backend/ontology.db
 
 # 部署包二进制（重建后替换同名文件，不累积历史）
 
+
+# 可交付二进制包走 GitHub Release，不入库（deploy/build-package.sh 可重建）
+deploy/releases/
+*.tar.gz
