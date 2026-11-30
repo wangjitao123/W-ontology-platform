@@ -1,0 +1,227 @@
+app:
+  description: ''
+  icon: 🤖
+  icon_background: '#FFEAD5'
+  icon_type: emoji
+  mode: advanced-chat
+  name: 本体论问数1.2
+  use_icon_as_answer_icon: false
+dependencies: []
+kind: app
+version: 0.6.0
+workflow:
+  conversation_variables: []
+  environment_variables: []
+  features:
+    file_upload:
+      allowed_file_extensions:
+      - .JPG
+      - .JPEG
+      - .PNG
+      - .GIF
+      - .WEBP
+      - .SVG
+      allowed_file_types:
+      - image
+      allowed_file_upload_methods:
+      - local_file
+      - remote_url
+      enabled: false
+      fileUploadConfig:
+        attachment_image_file_size_limit: 2
+        audio_file_size_limit: 50
+        batch_count_limit: 5
+        file_size_limit: 15
+        file_upload_limit: 20
+        image_file_batch_limit: 10
+        image_file_size_limit: 10
+        single_chunk_attachment_limit: 10
+        video_file_size_limit: 100
+        workflow_file_upload_limit: 10
+      image:
+        detail: high
+        enabled: false
+        number_limits: 3
+        transfer_methods:
+        - local_file
+        - remote_url
+      number_limits: 3
+    opening_statement: ''
+    retriever_resource:
+      enabled: true
+    sensitive_word_avoidance:
+      enabled: false
+    speech_to_text:
+      enabled: false
+    suggested_questions: []
+    suggested_questions_after_answer:
+      enabled: false
+    text_to_speech:
+      enabled: false
+      language: ''
+      voice: ''
+  graph:
+    edges:
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: start
+        targetType: http-request
+      id: 1795918900172-source-1795918933508-target
+      source: '1795918900172'
+      sourceHandle: source
+      target: '1795918933508'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: http-request
+        targetType: code
+      id: 1795918933508-source-1795919032462-target
+      source: '1795918933508'
+      sourceHandle: source
+      target: '1795919032462'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: answer
+      id: 1795919032462-source-1795919066712-target
+      source: '1795919032462'
+      sourceHandle: source
+      target: '1795919066712'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    nodes:
+    - data:
+        selected: false
+        title: 用户输入
+        type: start
+        variables: []
+      height: 73
+      id: '1795918900172'
+      position:
+        x: -112
+        y: 388
+      positionAbsolute:
+        x: -112
+        y: 388
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        authorization:
+          config: null
+          type: no-auth
+        body:
+          data:
+          - id: key-value-120
+            key: ''
+            type: text
+            value: "{\n  \"question\": \"{{#sys.query#}}\",\n  \"stream\": false\n}"
+          type: json
+        headers: Content-Type:application/json
+        method: post
+        params: ''
+        retry_config:
+          max_retries: 3
+          retry_enabled: true
+          retry_interval: 100
+        selected: false
+        ssl_verify: true
+        timeout:
+          max_connect_timeout: 0
+          max_read_timeout: 0
+          max_write_timeout: 0
+          read: 120
+        title: HTTP 请求
+        type: http-request
+        url: http://10.51.13.7:18090/api/v1/ask
+        variables: []
+      height: 139
+      id: '1795918933508'
+      position:
+        x: 325
+        y: 409
+      positionAbsolute:
+        x: 325
+        y: 409
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        code: "def main(body: str) -> dict:\n    \"\"\"把平台返回的 JSON 拆成字段，并先做一版可读排版。\n\n    final 是默认回复内容（不依赖大模型）；answer/guardrails/notes 供大模型节点使用。\n    \"\"\"\n    import json\n    try:\n        d = json.loads(body) if isinstance(body, str) else (body or {})\n    except Exception:\n        msg = \"问数服务返回了无法解析的内容。\"\n        return {\"final\": msg, \"ok\": \"false\", \"answer\": msg, \"guardrails\": \"\", \"notes\": \"\"}\n\n    ok = \"true\" if d.get(\"ok\") else \"false\"\n    answer = str(d.get(\"answer\") or \"\").strip()\n    if not answer:\n        answer = str(d.get(\"message\") or \"这个问题暂时无法回答。\")\n\n    gs = [g for g in (d.get(\"guardrails\") or []) if isinstance(g, dict)]\n    notes = [str(n) for n in (d.get(\"notes\") or []) if str(n).strip()]\n\n    parts = [answer]\n    if gs:\n        parts.append(\"\")\n        parts.append(\"**口径提醒**\")\n        for g in gs[:3]:\n            name = str(g.get(\"name\") or \"\").strip()\n            desc = str(g.get(\"description\") or \"\").strip()\n\
+          \            parts.append(\"· \" + name + (\"：\" + desc if desc else \"\"))\n    if notes:\n        parts.append(\"\")\n        for n in notes[:3]:\n            parts.append(\"· \" + n)\n\n    return {\n        \"final\": \"\\n\".join(parts),\n        \"ok\": ok,\n        \"answer\": answer,\n        \"guardrails\": \"\\n\".join(\n            \"· \" + str(g.get(\"name\") or \"\") + (\"：\" + str(g.get(\"description\") or \"\") if g.get(\"description\") else \"\")\n            for g in gs\n        ),\n        \"notes\": \"\\n\".join(\"· \" + n for n in notes),\n    }"
+        code_language: python3
+        outputs:
+          final:
+            children: null
+            type: string
+          ok:
+            children: null
+            type: string
+          answer:
+            children: null
+            type: string
+          guardrails:
+            children: null
+            type: string
+          notes:
+            children: null
+            type: string
+        selected: false
+        title: 代码执行
+        type: code
+        variables:
+        - value_selector:
+          - '1795918933508'
+          - body
+          value_type: string
+          variable: body
+      height: 78
+      id: '1795919032462'
+      position:
+        x: 682
+        y: 409
+      positionAbsolute:
+        x: 682
+        y: 409
+      selected: true
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        answer: '{{#1795919032462.final#}}'
+        selected: false
+        title: 直接回复 2
+        type: answer
+        variables: []
+      height: 103
+      id: '1795919066712'
+      position:
+        x: 1070
+        y: 409
+      positionAbsolute:
+        x: 1070
+        y: 409
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    viewport:
+      x: 724.5610446260439
+      y: 46.855256059348875
+      zoom: 0.7348672401405871
+  rag_pipeline_variables: []

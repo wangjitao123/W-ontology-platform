@@ -90,6 +90,8 @@ curl -s -X POST http://127.0.0.1:8001/api/v1/ask -H "Content-Type: application/j
 | `docs/部署实施记录.md` | 部署方案、12 个部署问题、验收数据、运维手册 |
 | `docs/dify_regression_19cases.py` | Dify 接入回归（`DIFY_APP_KEY=xxx python ...`） |
 | `docs/model-services.md` | chat / embedding 配置与实测 |
+| `docs/dify_chatflow_ontology_qa_v1.2.yml` | Dify Chatflow DSL（唯一可用版本；LLM 节点必须界面手加） |
+| `docs/会话记录-2026-11-30.md` | **最近一次会话交接**：Auto-Ontology 上线、文档建本体流水线、Dify 调优、待办清单 |
 | `deploy/README.md` | 部署包说明：仓库里有什么、没有什么 |
 | `deploy/auto-ontology/README.md` | 临时分析引擎的本地补丁说明 |
 
