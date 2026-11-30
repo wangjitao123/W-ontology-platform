@@ -59,7 +59,9 @@ class Settings(BaseSettings):
     # 不再直连 Cube。留空则保持直连 Cube（无权限治理，即当前行为）。
     # 调用方必须在 Authorization 头里带 SSO/dev token；否则网关 401。
     ADG_GATEWAY_URL: str = ""
-    ADG_GATEWAY_TIMEOUT_SECONDS: float = 30.0
+    # 必须大于 adg 侧 CUBE_QUERY_WAIT_SECONDS（默认 120s）：adg 会给 Cube 的冷查询
+    # 留足 Continue wait 窗口，ontology 这边提前掐断就白等了。
+    ADG_GATEWAY_TIMEOUT_SECONDS: float = 150.0
     # 写入审计的调用方标识
     ADG_AGENT_ID: str = "ontology-ask"
 

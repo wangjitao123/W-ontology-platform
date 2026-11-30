@@ -54,12 +54,14 @@
 1. **部署 4 个改动文件**：config.py / metrics_cube.py / ask_service.py / api/v1/ask.py
    - 推送：`git push team master:mom-ask-layer` → 线上拉取重建 backend 容器
 2. **环境变量**（容器/`.env`）：
-   - `ADG_GATEWAY_URL=https://adg-dev01.deepway-inc.com`（或内网 adg 地址）
-   - `ADG_GATEWAY_TIMEOUT_SECONDS=30`
+   - `ADG_GATEWAY_URL=https://iov-admin-gw-dev01.api.deepway.com/adg`（adg API 走网关域名；
+     `adg-dev01.deepway-inc.com` 是管理端前端域名，配它只会拿到前端 HTML）
+   - `ADG_GATEWAY_TIMEOUT_SECONDS=150`（必须大于 adg 的 `CUBE_QUERY_WAIT_SECONDS` 默认 120s，
+     否则 Cube 冷查询会被 ontology 提前掐断）
    - `ADG_AGENT_ID=ontology-ask`
-3. **Cube 切 JWT 生产**（`cube-unified/cube/.env`）：
-   - `CUBEJS_DEV_MODE=false`
-   - `CUBEJS_API_SECRET=<强 secret>`（与 adg `CUBE_JWT_SECRET` 相同）
+3. **Cube 配置**（`cube-unified/cube/.env`）：
+   - `CUBEJS_DEV_MODE=true`（`false` 会强制要求 Cube Store；1.7.37 只认 cubestore/memory，不支持 redis）
+   - `CUBEJS_API_SECRET=<强 secret>`（与 adg `CUBE_JWT_SECRET` 相同；dev/prod 都验签）
    - ontology `metrics_cube._headers` 已签 JWT，无需额外改
 4. **自检**：`bash scripts/verify.sh`
 
