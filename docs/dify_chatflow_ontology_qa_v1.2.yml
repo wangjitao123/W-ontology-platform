@@ -103,7 +103,12 @@ workflow:
         selected: false
         title: 用户输入
         type: start
-        variables: []
+        variables:
+        - variable: sso_token
+          label: SSO token
+          type: text-input
+          required: true
+          max_length: 4000
       height: 73
       id: '1795918900172'
       position:
@@ -128,7 +133,9 @@ workflow:
             type: text
             value: "{\n  \"question\": \"{{#sys.query#}}\",\n  \"stream\": false\n}"
           type: json
-        headers: Content-Type:application/json
+        headers: |-
+          Content-Type:application/json
+          Authorization:Bearer {{#1795918900172.sso_token#}}
         method: post
         params: ''
         retry_config:

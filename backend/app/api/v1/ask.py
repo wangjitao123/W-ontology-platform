@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -34,10 +34,20 @@ class AskRequest(BaseModel):
 
 
 @router.post("")
-def ask(body: AskRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
-    """问一个问题。返回里带 route / governed / source，前端据此标注。"""
+def ask(
+    body: AskRequest,
+    db: Session = Depends(get_db),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """问一个问题。返回里带 route / governed / source，前端据此标注。
+
+    Authorization 头透传给权限网关（adg）：配了 ``ADG_GATEWAY_URL`` 时，
+    Cube 数据查询走网关认人+准入+脱敏+审计；未配则直连 Cube（当前行为）。
+    网关模式下缺 token 会 401。
+    """
     return ask_service.answer(
         db, body.question, target_db=body.target_db, force=body.force,
+        user_token=authorization,
     )
 
 

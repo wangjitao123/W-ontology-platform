@@ -53,6 +53,16 @@ class Settings(BaseSettings):
         Path(__file__).resolve().parents[2] / "cube-unified" / "cube" / "model" / "cubes"
     )
 
+    # ── 数据权限网关（adg / AI Data Gateway）──
+    # 配置后，/api/v1/ask 的数据查询走 adg /v1/cube/load：
+    #   认人(SSO) → 表级准入 → 签 JWT 转发 Cube → 出口脱敏 → 审计
+    # 不再直连 Cube。留空则保持直连 Cube（无权限治理，即当前行为）。
+    # 调用方必须在 Authorization 头里带 SSO/dev token；否则网关 401。
+    ADG_GATEWAY_URL: str = ""
+    ADG_GATEWAY_TIMEOUT_SECONDS: float = 30.0
+    # 写入审计的调用方标识
+    ADG_AGENT_ID: str = "ontology-ask"
+
     # ── 临时分析引擎（Auto-Ontology）──
     # 方案 B 的兜底路径：Cube 答不了的问题转给 Auto-Ontology 编译任意 SQL。
     # 留空则 /api/v1/ask 会明确报告"临时分析不可用"，不会伪造答案。

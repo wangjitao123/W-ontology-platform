@@ -41,12 +41,17 @@ class CubeClient:
 
     # ── 基础设施 ────────────────────────────────────────────
     def _headers(self) -> dict[str, str]:
-        # Cube dev 模式不校验，但生产模式要 JWT；这里同时带上开发用 secret，
-        # 兼容两种部署形态。
-        return {
-            "Authorization": self.api_secret or "unified-cube-local-dev-secret-change-me",
-            "Content-Type": "application/json",
-        }
+        # Cube 生产模式（CUBEJS_DEV_MODE=false）校验 JWT（HS256，用 CUBEJS_API_SECRET）；
+        # 开发模式不校验但接受任意 Authorization。签 JWT 兼容两种模式。
+        from jose import jwt
+
+        now = int(time.time())
+        token = jwt.encode(
+            {"sub": "ontology-ask", "iat": now, "exp": now + 300},
+            self.api_secret or "unified-cube-local-dev-secret-change-me",
+            algorithm="HS256",
+        )
+        return {"Authorization": token, "Content-Type": "application/json"}
 
     def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         import httpx
@@ -164,3 +169,111 @@ class CubeClient:
                 raise CubeError("query_failed", str(err))
 
             return resp
+
+
+class GatewayCubeClient:
+    """通过 adg 数据权限网关查 Cube（认人 → 表级准入 → 转发 → 出口脱敏 → 审计）。
+
+    与直连 ``CubeClient`` 的区别：
+    - 请求头带 SSO/dev token，网关 ``resolve_claims`` 决定该身份可见的表/行/列；
+    - 表级/行级过滤在网关执行，本端不拼权限条件；
+    - 返回 adg 响应 ``{data, decision, masked_columns, policy_version, ...}``。
+      ``ask_service`` 只消费 ``data``，与直连 Cube 响应兼容。
+
+    ⚠️ 元数据接口（list_cubes/fetch_meta）**不走网关**：网关 ``/v1/cube/meta``
+    只返回受策略过滤后的 members（无 title/meta），而问数需要完整 title/unit/synonyms。
+    元数据继续走直连 CubeClient（属管理用途，不暴露业务行数据）。
+
+    ⚠️ Cube 异步 ``Continue wait``：adg 的 cube_client.load 目前**不重试**
+    ``Continue wait``，会把它当 empty 返回。本地 dev 查询通常不触发；若线上
+    遇到空结果可疑，需在 adg 侧补 Continue wait 重试（见阶段2步骤2）。
+    """
+
+    def __init__(
+        self,
+        token: str,
+        gateway_url: str | None = None,
+        agent_id: str | None = None,
+        timeout: float | None = None,
+    ) -> None:
+        self.token = token
+        self.base_url = (gateway_url or settings.ADG_GATEWAY_URL or "").rstrip("/")
+        self.agent_id = agent_id or settings.ADG_AGENT_ID
+        self.timeout = timeout or settings.ADG_GATEWAY_TIMEOUT_SECONDS
+
+    def load(self, query: dict[str, Any]) -> dict[str, Any]:
+        """走网关执行一次 Cube 查询。返回 adg 响应（含 data/decision/...）。"""
+        import httpx
+
+        if not self.base_url:
+            raise CubeError("not_configured", "未配置 ADG_GATEWAY_URL")
+        if not self.token:
+            raise CubeError("unauthorized", "走权限网关需要 token，但未提供")
+
+        url = f"{self.base_url}/v1/cube/load"
+        # adg 约定：裸 token（不加 Bearer）或 dev 令牌；Dify/前端透传可能带 "Bearer " 前缀，剥掉以免被 adg 当 JWT
+        raw_token = self.token.removeprefix("Bearer ").strip()
+        headers = {
+            "Authorization": raw_token,
+            "Content-Type": "application/json",
+        }
+        body = {"query": query, "agent_id": self.agent_id}
+        try:
+            resp = httpx.post(url, json=body, headers=headers, timeout=self.timeout)
+        except Exception as e:  # noqa: BLE001
+            raise CubeError("unreachable", f"连接权限网关失败：{e}") from None
+
+        if resp.status_code == 401:
+            raise CubeError("unauthorized", "权限网关鉴权失败：token 缺失/无效/过期")
+        if resp.status_code == 403:
+            # 网关拒绝（未匹配可访问表/默认拒绝/角色无 query 动作）——权限决策，非错误
+            try:
+                detail = resp.json().get("detail") or "查询被权限网关拒绝"
+            except Exception:  # noqa: BLE001
+                detail = "查询被权限网关拒绝"
+            raise CubeError("forbidden", str(detail))
+        if resp.status_code == 502:
+            raise CubeError("upstream_error", "权限网关上游 Cube 查询失败")
+        if resp.status_code == 503:
+            raise CubeError("upstream_unavailable", "权限网关上游不可用或审计写入失败")
+        if resp.status_code >= 500:
+            raise CubeError("server_error", f"权限网关返回 {resp.status_code}")
+
+        try:
+            return resp.json()
+        except Exception:  # noqa: BLE001
+            raise CubeError("bad_response", f"权限网关返回非 JSON（{resp.status_code}）") from None
+
+
+def _is_ontology_jwt(token: str) -> bool:
+    """token 是 ontology 自己签的 JWT（管理端 admin/bonc 登录态）→ True。
+
+    管理端是管理员特权，直连 Cube（不走 adg）；终端用户（Dify 透传 SSO token）
+    走 adg 治理。ontology JWT 用 SECRET_KEY + HS256 签（core/security.py），
+    SSO token / dev token 用不同 secret → 验签失败 → False。
+    """
+    if not token:
+        return False
+    raw = token.removeprefix("Bearer ").strip()
+    try:
+        from jose import jwt
+
+        jwt.decode(raw, settings.SECRET_KEY, algorithms=["HS256"])
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def query_client(user_token: str | None) -> "CubeClient | GatewayCubeClient":
+    """问数数据查询的客户端工厂。
+
+    - 配了 ``ADG_GATEWAY_URL`` 且带 token 且**非 ontology 自身 JWT** → 走权限网关（受治理）；
+    - 否则（无 token / ontology 管理端 JWT）→ 直连 Cube（特权，无 adg 治理）。
+
+    管理端（admin/bonc 登录态 ontology JWT）是管理员特权，直连 Cube；
+    终端用户（Dify 透传 SSO token）走 adg。
+    只用于数据查询（load）。元数据（list_cubes）始终用直连 ``CubeClient()``。
+    """
+    if user_token and settings.ADG_GATEWAY_URL and not _is_ontology_jwt(user_token):
+        return GatewayCubeClient(token=user_token)
+    return CubeClient()

@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from app.services import adhoc_client
 from app.services.adhoc_client import AdHocUnavailable
-from app.services.metrics_cube import CubeClient, CubeError
+from app.services.metrics_cube import CubeClient, CubeError, query_client
 
 logger = logging.getLogger(__name__)
 
@@ -459,12 +459,17 @@ def answer(
     question: str,
     target_db: str | None = None,
     force: bool = False,
+    user_token: str | None = None,
 ) -> dict[str, Any]:
     """回答一个问题：先试受治理的指标层，再退到临时分析，全程标注来源。
 
     `target_db` 只影响临时分析路径（Cube 路径与具体库无关，它查的是已定义指标）。
 
     `force=True` 时跳过语义护栏的硬拦截（用于人工复核时查看原始结果）。
+
+    `user_token` 是调用方的 SSO/dev token。配了 ``ADG_GATEWAY_URL`` 时，
+    Cube 数据查询走 adg 权限网关（认人+准入+脱敏+审计），而非直连 Cube。
+    留空则直连 Cube（无权限治理）。元数据（list_cubes）始终直连 Cube。
     """
     question = (question or "").strip()
     if not question:
@@ -644,7 +649,7 @@ def answer(
             )
 
         try:
-            result = CubeClient().load(query)
+            result = query_client(user_token).load(query)
         except CubeError as e:
             return {
                 "ok": False, "route": "cube", "governed": True,
@@ -658,7 +663,7 @@ def answer(
         # 说明那个时间窗里压根没数据 —— 典型是 T+1 指标（资金余额、库龄快照）
         # 问"今天"必然是空。这时退回"最近一天"，比甩一句"没有查到数据"有用得多。
         if not rows:
-            retried_rows, retry_note = _retry_without_invented_range(question, query)
+            retried_rows, retry_note = _retry_without_invented_range(question, query, user_token)
             if retried_rows:
                 rows = retried_rows
                 result = {"data": rows}
@@ -928,6 +933,7 @@ def _normalize_date_range(value: Any) -> Any:
 
 def _retry_without_invented_range(
     question: str, query: dict[str, Any],
+    user_token: str | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """结果为空、且问题本身没提时间时，退回"最近一天"再查一次。
 
@@ -951,7 +957,7 @@ def _retry_without_invented_range(
     retry["order"] = {str(time_member): "desc"}
     retry["limit"] = 1
     try:
-        data = CubeClient().load(retry).get("data") or []
+        data = query_client(user_token).load(retry).get("data") or []
     except CubeError:
         return [], None
     if not data:
