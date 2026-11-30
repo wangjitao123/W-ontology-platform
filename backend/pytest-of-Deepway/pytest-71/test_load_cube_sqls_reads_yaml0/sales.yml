@@ -1,3 +1,0 @@
-cubes:
-- name: contract_vehicle
-  sql: 'SELECT * FROM dwh_dwd.dwd_crm_contract_vehicle_di WHERE sign_state = 4'

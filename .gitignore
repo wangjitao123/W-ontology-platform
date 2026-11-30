@@ -72,3 +72,7 @@ backend/ontology.db
 # 可交付二进制包走 GitHub Release，不入库（deploy/build-package.sh 可重建）
 deploy/releases/
 *.tar.gz
+
+# pytest 临时目录（曾被误提交）
+pytest-of-*/
+
