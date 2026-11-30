@@ -26,6 +26,12 @@ def _get_model_name(db: Session | None = None) -> str:
     return get_model_name(db=db, scene="ontology")
 
 
+def _domain() -> dict[str, str]:
+    """领域词典（默认商用车整车制造；可用 ONTOLOGY_DOMAIN_PRESET 切到 telecom/generic）。"""
+    from app.services.doc_ontology_pipeline import domain_preset
+    return domain_preset(None)
+
+
 def _extract_json(text: str) -> str:
     """从 LLM 返回中提取 JSON，处理 think 标签和 markdown 代码块。"""
     text = re.sub(r"<think>[\s\S]*?</think>", "", text).strip()
@@ -40,8 +46,9 @@ def _extract_json(text: str) -> str:
 def match_domain(business_desc: str, db: Session | None = None) -> dict:
     domains = dwd_catalog.get_domains(db)
     domain_list = "\n".join(f"- {d}" for d in domains)
+    p = _domain()
 
-    prompt = f"""你是一名深耕中国联通业务体系的运营商领域专家兼本体建模专家，熟悉联通在公众客户、政企客户、网络资源、产品中心、订单中心、计费账务、客户服务、渠道运营、智慧家庭、物联网、云网融合、数据中台和智慧运营等领域的业务对象、流程规则和系统边界。根据用户的业务描述，从以下一级主题域中选择最相关的1-3个：
+    prompt = f"""你是{p['role']}，{p['scope']}。根据用户的业务描述，从以下一级主题域中选择最相关的1-3个：
 
 可选主题域：
 {domain_list}
@@ -81,8 +88,9 @@ def recommend_tables(business_desc: str, tables: list[dict], db: Session | None 
 
     tables_text = "\n".join(table_summaries)
     table_names = [t["table_name"] for t in tables[:50]]
+    p = _domain()
 
-    prompt = f"""你是一名深耕中国联通业务体系的运营商领域专家兼本体建模专家，熟悉联通在公众客户、政企客户、网络资源、产品中心、订单中心、计费账务、客户服务、渠道运营、智慧家庭、物联网、云网融合、数据中台和智慧运营等领域的业务对象、流程规则和系统边界。根据用户的业务描述，从以下候选数据表中选出与该业务最相关的表。
+    prompt = f"""你是{p['role']}，{p['scope']}。根据用户的业务描述，从以下候选数据表中选出与该业务最相关的表。
 
 业务描述：{business_desc}
 

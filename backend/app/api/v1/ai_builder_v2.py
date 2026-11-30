@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.services import dwd_catalog, minio_docs, ai_builder_v2
+from app.services import dwd_catalog, minio_docs, ai_builder_v2, doc_ontology_pipeline
 
 router = APIRouter(prefix="/ai-builder", tags=["AI Builder V2"])
 
@@ -88,12 +88,28 @@ class ExtractRequest(BaseModel):
     table_names: list[str]
     document_keys: list[str] = []
     business_desc: str
+    # pipeline（默认）：切块 → 逐块抽取 → 归一化 → 对齐真库 → 补关系 → 约束草稿
+    # single：旧的「一次 prompt 全塞进去」，保留用于对比与回退
+    mode: str = "pipeline"
+    domain_preset: str | None = None
 
 
 @router.post("/extract-ontology")
 def extract_ontology(req: ExtractRequest, db: Session = Depends(get_db)):
+    if (req.mode or "pipeline").lower() == "single":
+        stream = ai_builder_v2.extract_ontology_stream(
+            req.table_names, req.document_keys, req.business_desc, db,
+        )
+    else:
+        stream = doc_ontology_pipeline.run_pipeline(
+            table_names=req.table_names,
+            document_keys=req.document_keys,
+            business_desc=req.business_desc,
+            db=db,
+            preset=req.domain_preset,
+        )
     return StreamingResponse(
-        ai_builder_v2.extract_ontology_stream(req.table_names, req.document_keys, req.business_desc, db),
+        stream,
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

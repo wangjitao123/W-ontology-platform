@@ -100,6 +100,7 @@ def test_no_get_endpoint_returns_5xx(spec):
 
     client = httpx.Client(timeout=60.0)
     failures: list[str] = []
+    dependency_down: list[str] = []
     checked = 0
 
     try:
@@ -116,11 +117,20 @@ def test_no_get_endpoint_returns_5xx(spec):
                 continue
             if code == 503 and any(path.startswith(p) for p in DEMO_PREFIXES):
                 continue
+            # 503 且原因是被依赖的外部服务没起（Cube / Doris / MOM / Postgres）：
+            # 这是环境问题，不是接口 bug。本地只跑后端时 Cube 常是停的，
+            # 把它算作失败会让这套冒烟测试天天误报。
+            if code == 503 and any(k in resp.text for k in DEPENDENCY_DOWN_MARKERS):
+                dependency_down.append(path)
+                continue
             detail = resp.text[:160].replace("\n", " ")
             failures.append(f"{path} → HTTP {code} {detail}")
     finally:
         client.close()
 
+    if dependency_down:
+        print(f"\n[跳过] {len(dependency_down)} 个接口因依赖服务未启动返回 503："
+              + ", ".join(sorted(set(dependency_down))[:6]))
     assert checked > 50, "实际只测到很少的接口，OpenAPI 解析可能有问题"
     assert not failures, (
         f"{len(failures)} 个 GET 接口返回 5xx：\n  " + "\n  ".join(failures)
