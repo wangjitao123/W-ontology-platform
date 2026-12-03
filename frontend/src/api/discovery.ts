@@ -67,6 +67,43 @@ export interface AdoptResult {
   next?: string
 }
 
+export interface TableItem {
+  name: string
+  schema: string
+  columnCount: number
+  primaryKey: string[]
+}
+
+export interface TablesResult {
+  total: number
+  tables: TableItem[]
+}
+
+export interface EntityFromTablesBody {
+  connection_id?: string | null
+  name: string
+  name_cn?: string
+  tables: string[]
+  key_column?: string
+  version_name?: string | null
+}
+
+export interface EntityFromTablesResult {
+  ok: boolean
+  versionId: string
+  versionNumber: number
+  copiedFromActive: number
+  entity: {
+    name: string
+    nameCn: string
+    tables: string[]
+    attributeCount: number
+    keyColumn: string
+  }
+  missingTables: string[]
+  next?: string
+}
+
 export const discoveryApi = {
   // connectionId 不传时扫默认 doris-dwh（dwd/dws/ads 三层）；传了按该连接的 database 扫
   scan: (refresh = false, connectionId?: string) => {
@@ -79,4 +116,12 @@ export const discoveryApi = {
       proposal_ids: proposalIds,
       version_name: versionName || null,
     }),
+  // 表清单：人工勾选组合成实体（学 ktx，不自动猜实体）
+  listTables: (connectionId?: string) => {
+    const qs = new URLSearchParams()
+    if (connectionId) qs.set('connection_id', connectionId)
+    return get<TablesResult>(`/discovery/tables${qs.toString() ? `?${qs}` : ''}`)
+  },
+  createEntityFromTables: (body: EntityFromTablesBody) =>
+    post<EntityFromTablesResult>('/discovery/entity-from-tables', body),
 }

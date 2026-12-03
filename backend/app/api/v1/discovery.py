@@ -79,3 +79,70 @@ def adopt_proposals(req: AdoptRequest, db: Session = Depends(get_db)) -> dict[st
     if not result.get("ok"):
         raise HTTPException(status_code=400, detail=result.get("message") or "采纳失败")
     return result
+
+
+class EntityFromTablesRequest(BaseModel):
+    """从手选的表组合成实体（ktx 式：实体由人定义，不猜）。"""
+
+    connection_id: str | None = None
+    name: str = Field(..., min_length=1, max_length=80, description="实体英文名，如 ProdOrder")
+    name_cn: str = Field("", max_length=80, description="中文名，如 生产工单")
+    tables: list[str] = Field(..., min_length=1, description="组成该实体的表名列表")
+    key_column: str = Field("", max_length=80, description="主键列（可选，用于对象索引）")
+    version_name: str | None = None
+
+
+@router.get("/tables")
+def list_tables(
+    connection_id: str | None = Query(None, description="数据源连接 id；不传扫默认 doris-dwh"),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """表清单（供人工勾选组合成实体）。
+
+    只返回表名/列数/主键，不返回完整列（314 表 × 23 列会很大）；
+    建实体时后端会按表名重新取列。
+    """
+    from app.services.discovery.profiler import scan
+
+    try:
+        tables = scan(db, connection_id=connection_id)
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e)) from None
+    return {
+        "total": len(tables),
+        "tables": [
+            {
+                "name": t.name,
+                "schema": t.schema,
+                "columnCount": len(t.columns),
+                "primaryKey": [c.name for c in t.columns if c.role == "key"][:3],
+            }
+            for t in tables
+        ],
+    }
+
+
+@router.post("/entity-from-tables")
+def entity_from_tables(
+    req: EntityFromTablesRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """从手选的表创建实体 → 草稿版本。
+
+    这是「学 ktx」的路径：系统只把表结构摊开，实体（选哪些表、叫什么、主键是谁）
+    由人定义，不自动推断。
+    """
+    try:
+        return service.create_entity_from_tables(
+            db,
+            connection_id=req.connection_id,
+            name=req.name,
+            name_cn=req.name_cn,
+            table_names=req.tables,
+            key_column=req.key_column,
+            version_name=req.version_name,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e)) from None

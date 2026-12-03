@@ -37,7 +37,16 @@
 
     <div v-if="scanning && !result" class="disc-loading">正在扫描表结构...</div>
 
-    <div v-if="result" class="disc-body">
+    <div class="disc-tabs">
+      <button class="disc-tab" :class="{ 'disc-tab--on': tab === 'proposals' }" @click="tab = 'proposals'">
+        自动候选
+      </button>
+      <button class="disc-tab" :class="{ 'disc-tab--on': tab === 'tables' }" @click="switchToTables">
+        表清单 · 手工建实体（{{ tables.length || '…' }} 张表）
+      </button>
+    </div>
+
+    <div v-if="result && tab === 'proposals'" class="disc-body">
       <!-- 实体 -->
       <section class="disc-section">
         <div class="disc-section__head">
@@ -164,6 +173,79 @@
       </section>
     </div>
 
+    <!-- 表清单 · 手工建实体（学 ktx：系统只摊开表结构，实体由人定义） -->
+    <div v-if="tab === 'tables'" class="disc-body">
+      <section class="disc-section">
+        <div class="disc-section__head">
+          <h3>表清单（{{ tables.length }}）</h3>
+          <div class="disc-section__ops">
+            <input v-model="tableSearch" class="disc-input" placeholder="筛选表名…" />
+            <button class="btn-link" @click="loadTables">刷新</button>
+          </div>
+        </div>
+        <p class="disc-section__hint">
+          勾选组成同一个业务实体的表 → 填实体名 → 采纳为草稿版本。不自动猜实体。
+        </p>
+        <div v-if="selectedTables.length" class="disc-compose">
+          已选 {{ selectedTables.length }} 张表：
+          <code v-for="t in selectedTables" :key="t" class="disc-chip">{{ t }}</code>
+          <button class="btn-primary" @click="openCompose">组成一个实体</button>
+        </div>
+        <div class="table-wrap">
+          <table class="disc-table">
+            <thead>
+              <tr>
+                <th style="width:36px"></th>
+                <th>表名</th>
+                <th>schema</th>
+                <th>列数</th>
+                <th>主键候选</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="t in filteredTables" :key="t.name">
+                <td><input type="checkbox" :value="t.name" v-model="selectedTables" /></td>
+                <td><code>{{ t.name }}</code></td>
+                <td>{{ t.schema }}</td>
+                <td>{{ t.columnCount }}</td>
+                <td>{{ (t.primaryKey || []).join(', ') || '-' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-if="!filteredTables.length" class="disc-loading">
+          {{ loadingTables ? '加载表清单…' : '没有匹配的表' }}
+        </div>
+      </section>
+    </div>
+
+    <!-- 建实体弹窗 -->
+    <div v-if="composeOpen" class="disc-modal" @click.self="composeOpen = false">
+      <div class="disc-modal__body">
+        <h3>组成业务实体</h3>
+        <p class="disc-section__hint">选中的表：{{ selectedTables.join('、') }}</p>
+        <label class="disc-field">
+          <span>英文名（实体 id）<em>*</em></span>
+          <input v-model="composeForm.name" placeholder="如 ProdOrder" />
+        </label>
+        <label class="disc-field">
+          <span>中文名</span>
+          <input v-model="composeForm.nameCn" placeholder="如 生产工单" />
+        </label>
+        <label class="disc-field">
+          <span>主键列（可选，用于对象索引）</span>
+          <input v-model="composeForm.keyColumn" placeholder="如 id" />
+        </label>
+        <div v-if="composeError" class="disc-error">{{ composeError }}</div>
+        <div class="disc-modal__actions">
+          <button class="btn-ghost" @click="composeOpen = false">取消</button>
+          <button class="btn-primary" :disabled="composeSubmitting" @click="submitCompose">
+            {{ composeSubmitting ? '提交中…' : '采纳为草稿版本' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- 采纳结果 -->
     <div v-if="adoptResult" class="disc-result">
       <div class="disc-result__head">
@@ -196,8 +278,8 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { discoveryApi, type AdoptResult, type DiscoveryProposal, type DiscoveryScanResult } from '../../api/discovery'
+import { computed, onMounted, ref } from 'vue'
+import { discoveryApi, type AdoptResult, type DiscoveryProposal, type DiscoveryScanResult, type TableItem } from '../../api/discovery'
 import { listConnections } from '../../api/connection'
 
 const result = ref<DiscoveryScanResult | null>(null)
@@ -235,6 +317,86 @@ async function doScan(refresh: boolean) {
     errorMsg.value = e?.response?.data?.detail || e?.message || '扫描失败'
   } finally {
     scanning.value = false
+  }
+}
+
+// ── 表清单 / 手工建实体（学 ktx：系统只摊开结构，实体由人定义）─────
+const tab = ref<'proposals' | 'tables'>('proposals')
+const tables = ref<TableItem[]>([])
+const loadingTables = ref(false)
+const tableSearch = ref('')
+const selectedTables = ref<string[]>([])
+const composeOpen = ref(false)
+const composeError = ref('')
+const composeSubmitting = ref(false)
+const composeForm = ref({ name: '', nameCn: '', keyColumn: '' })
+
+const filteredTables = computed(() => {
+  const kw = tableSearch.value.trim().toLowerCase()
+  if (!kw) return tables.value
+  return tables.value.filter(t => t.name.toLowerCase().includes(kw))
+})
+
+async function switchToTables() {
+  tab.value = 'tables'
+  if (!tables.value.length) await loadTables()
+}
+
+async function loadTables() {
+  loadingTables.value = true
+  try {
+    const res = await discoveryApi.listTables(connectionId.value || undefined)
+    tables.value = res.tables
+  } catch (e: any) {
+    errorMsg.value = e?.response?.data?.detail || e?.message || '加载表清单失败'
+  } finally {
+    loadingTables.value = false
+  }
+}
+
+function openCompose() {
+  composeForm.value = { name: '', nameCn: '', keyColumn: '' }
+  composeError.value = ''
+  composeOpen.value = true
+}
+
+async function submitCompose() {
+  if (!composeForm.value.name.trim()) {
+    composeError.value = '英文名不能为空'
+    return
+  }
+  composeSubmitting.value = true
+  composeError.value = ''
+  try {
+    const res = await discoveryApi.createEntityFromTables({
+      connection_id: connectionId.value || undefined,
+      name: composeForm.value.name.trim(),
+      name_cn: composeForm.value.nameCn.trim(),
+      tables: selectedTables.value,
+      key_column: composeForm.value.keyColumn.trim(),
+    })
+    composeOpen.value = false
+    selectedTables.value = []
+    adoptResult.value = {
+      ok: true,
+      versionId: res.versionId,
+      versionNumber: res.versionNumber,
+      copiedFromActive: res.copiedFromActive,
+      created: [{
+        name: res.entity.name,
+        nameCn: res.entity.nameCn,
+        attributeCount: res.entity.attributeCount,
+        identityRisk: false,
+      }],
+      relations: [],
+      skipped: [],
+      unknown: [],
+      next: res.next,
+    }
+  } catch (e: any) {
+    composeError.value = e?.response?.data?.detail || e?.message || '提交失败'
+  } finally {
+    composeSubmitting.value = false
   }
 }
 
@@ -347,4 +509,29 @@ async function doAdopt() {
 .disc-result__list code { font-size: 11px; color: var(--neutral-500); }
 .disc-result__skip { list-style: none; margin: 10px 0 0; padding: 0; font-size: 12px; color: #92400e; }
 .disc-result__foot { display: flex; justify-content: flex-end; margin-top: 14px; }
+
+/* ── tab / 表清单 / 弹窗 ─────────────────────────────── */
+.disc-tabs { display: flex; gap: 8px; margin: 16px 0 12px; }
+.disc-tab { padding: 7px 16px; border: 1px solid var(--neutral-200); background: #fff; border-radius: 6px; font-size: 13px; cursor: pointer; }
+.disc-tab--on { background: var(--semantic-600); color: #fff; border-color: var(--semantic-600); }
+
+.disc-input { padding: 7px 12px; border: 1px solid var(--neutral-200); border-radius: 6px; font-size: 13px; width: 220px; }
+
+.disc-compose { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 12px; margin-bottom: 10px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; font-size: 13px; }
+.disc-chip { background: #fff; border: 1px solid #bfdbfe; border-radius: 4px; padding: 1px 6px; font-size: 12px; }
+
+.table-wrap { max-height: 520px; overflow: auto; border: 1px solid var(--neutral-200); border-radius: 8px; }
+.disc-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.disc-table th { position: sticky; top: 0; background: #f8fafc; text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--neutral-200); font-weight: 500; color: var(--neutral-600); }
+.disc-table td { padding: 6px 10px; border-bottom: 1px solid var(--neutral-100); }
+.disc-table tr:hover td { background: #f8fafc; }
+
+.disc-modal { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45); display: flex; align-items: center; justify-content: center; z-index: 1000; }
+.disc-modal__body { background: #fff; border-radius: 12px; padding: 22px 24px; width: 460px; max-width: 92vw; display: flex; flex-direction: column; gap: 12px; }
+.disc-modal__body h3 { margin: 0; font-size: 16px; }
+.disc-modal__actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+.disc-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.disc-field span { color: var(--neutral-600); }
+.disc-field em { color: #dc2626; font-style: normal; }
+.disc-field input { padding: 7px 10px; border: 1px solid var(--neutral-200); border-radius: 6px; font-size: 13px; }
 </style>

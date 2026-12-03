@@ -344,3 +344,127 @@ def adopt(
         "next": f"调用 GET /ontology-publish/versions/{v.id}/diff 查看差异，"
                 f"审批通过后才会真正创建对象类型",
     }
+
+
+def create_entity_from_tables(
+    db,
+    *,
+    connection_id: str | None,
+    name: str,
+    name_cn: str,
+    table_names: list[str],
+    key_column: str | None = None,
+    version_name: str | None = None,
+) -> dict[str, Any]:
+    """从手选的表创建一个实体，进草稿版本。
+
+    ktx 式做法：实体由人定义（选表 + 命名 + 选主键），系统只提供"表结构摊开"，
+    不猜"这几张表应该叫什么、是不是一个实体"。
+    """
+    if not (name or "").strip():
+        raise ValueError("实体英文名不能为空")
+    if not table_names:
+        raise ValueError("至少选择一张表")
+
+    # 扫全库再过滤（元数据查询，2 秒级；比按表名拼 information_schema 简单可靠）
+    all_tables = scan(db, connection_id=connection_id)
+    wanted = set(table_names)
+    picked = [t for t in all_tables if t.name in wanted]
+    missing = sorted(wanted - {t.name for t in picked})
+    if not picked:
+        raise ValueError(f"没找到选中表：{sorted(wanted)}")
+
+    # 同名列只保留一次（id/create_time 在多张表里重复），记录首次出现的来源表
+    seen: set[str] = set()
+    attributes: list[dict[str, Any]] = []
+    for table in picked:
+        for col in table.columns:
+            key = col.name.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            attributes.append({
+                "name": col.name,
+                "type": col.dtype,
+                "role": col.role,
+                "sourceTable": table.name,
+                "sourceField": col.name,
+            })
+
+    # 实体名已存在就不要重复建
+    if db.query(OntologyEntity).filter(OntologyEntity.id == name).first():
+        raise ValueError(f"实体 {name} 已存在，请在「本体管理」里直接补属性")
+
+    from sqlalchemy import func
+
+    max_num = db.query(func.max(OntologyVersion.version_number)).scalar() or 0
+    v = OntologyVersion(
+        version_number=max_num + 1,
+        name=version_name or f"手工建实体：{name_cn or name}",
+        description=(
+            f"由人选定 {len(picked)} 张表组合成对象类型 {name}。"
+            f"表：{'、'.join(t.name for t in picked)}。"
+            "属性全部来自真实列名，未人工确认前 data_status 标记为「待确认」。"
+        ),
+        status="draft",
+    )
+    db.add(v)
+    db.flush()
+
+    # 草稿是完整快照：先把当前生效版本整份复制进来，否则 diff 会显示"删除所有现存实体"
+    copied = 0
+    active = db.query(OntologyVersion).filter(
+        OntologyVersion.is_active == True,  # noqa: E712
+    ).first()
+    if active is not None:
+        copied = len(_copy_version_into(db, active.id, v))
+
+    ve = OntologyVersionEntity(
+        version_id=v.id,
+        source_entity_id=name,
+        name=name,
+        name_cn=name_cn or name,
+        tier=2,
+        description=f"由人从 {'、'.join(t.name for t in picked)} 组合创建",
+        config_json={
+            "object_kind": "entity",
+            "discovered": False,
+            "manual_compose": True,
+            "source_tables": [t.name for t in picked],
+            "key_column": key_column or "",
+        },
+    )
+    db.add(ve)
+    db.flush()
+
+    for a in attributes:
+        db.add(OntologyVersionAttribute(
+            version_entity_id=ve.id,
+            source_attribute_id=gen_uuid(),
+            name=a["name"],
+            type=a["type"] or "string",
+            description="",
+            required=False,
+            source_table=a.get("sourceTable"),
+            source_field=a.get("sourceField"),
+            data_status="待确认",
+        ))
+
+    db.commit()
+    db.refresh(v)
+    return {
+        "ok": True,
+        "versionId": v.id,
+        "versionNumber": v.version_number,
+        "copiedFromActive": copied,
+        "entity": {
+            "name": name,
+            "nameCn": name_cn or name,
+            "tables": [t.name for t in picked],
+            "attributeCount": len(attributes),
+            "keyColumn": key_column or "",
+        },
+        "missingTables": missing,
+        "next": f"调用 GET /ontology-publish/versions/{v.id}/diff 查看差异，"
+                f"审批通过后才会真正创建对象类型",
+    }
