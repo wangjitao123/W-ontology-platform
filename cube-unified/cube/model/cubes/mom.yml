@@ -47,7 +47,8 @@ cubes:
         ELSE CONCAT('未知(', o.order_state, ')')
       END             AS order_state_name,
       o.real_end_time,
-      o.plan_start_time
+      o.plan_start_time,
+      o.vin
     FROM `deepway-mom`.wip_prod_order o
     LEFT JOIN `deepway-mom`.base_workshop w ON o.workshop_code = w.code
 
@@ -91,14 +92,15 @@ cubes:
   measures:
   - name: output_done
     title: 完工台数
-    type: count
+    type: count_distinct
+    sql: vin
     filters:
     - sql: "{CUBE}.order_state = '400112080'"
     - sql: "{CUBE}.real_end_time IS NOT NULL"
-    description: '日总产量/月总产量。口径=已完成工单数且实际完工时间非空。一台车一个工单。'
+    description: '日总产量/月总产量。口径=已完成且实际完工时间非空的去重 VIN（一台车算一台）。wip_prod_order 是工单任务粒度，一车平均 7.7 个任务，用 COUNT(*) 会把产量算成任务数（2026 年任务 74091 行 vs 实际 9622 台）。'
     meta:
       prd: 日总产量,月总产量
-      grain: 工单（一台车）
+      grain: 整车（按 VIN 去重）
       owner: MOM
       source_table: deepway-mom.wip_prod_order
       unit: 台
