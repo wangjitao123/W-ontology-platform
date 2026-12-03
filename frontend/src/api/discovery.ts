@@ -68,8 +68,12 @@ export interface AdoptResult {
 }
 
 export const discoveryApi = {
-  scan: (refresh = false) =>
-    get<DiscoveryScanResult>(`/discovery/scan?refresh=${refresh ? 'true' : 'false'}`),
+  // connectionId 不传时扫默认 doris-dwh（dwd/dws/ads 三层）；传了按该连接的 database 扫
+  scan: (refresh = false, connectionId?: string) => {
+    const qs = new URLSearchParams({ refresh: refresh ? 'true' : 'false' })
+    if (connectionId) qs.set('connection_id', connectionId)
+    return get<DiscoveryScanResult>(`/discovery/scan?${qs.toString()}`)
+  },
   adopt: (proposalIds: string[], versionName?: string) =>
     post<AdoptResult>('/discovery/adopt', {
       proposal_ids: proposalIds,

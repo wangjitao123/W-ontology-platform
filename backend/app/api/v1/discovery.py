@@ -38,18 +38,23 @@ class AdoptRequest(BaseModel):
 def scan_tables(
     include_snapshots: bool = Query(True),
     refresh: bool = Query(False, description="忽略缓存重新扫描"),
+    connection_id: str | None = Query(None, description="数据源连接 id；不传扫默认 doris-dwh"),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """扫描 Doris 表结构并推导对象类型候选。
+    """扫描指定连接的表结构并推导对象类型候选。
+
+    不传 connection_id 时扫 doris-dwh（三层：dwd/dws/ads，历史行为）；
+    传了则按该连接的 database 当唯一 schema——MOM MySQL 走这里。
 
     返回三组候选（entities / snapshots / relations），每条带 `reason` 和
     `confidence`，前端按置信度分组展示。
 
-    缓存 2 分钟：元数据查询约 1-2 秒，采纳时要按 id 回查，不宜每次重扫。
+    缓存 2 分钟（按连接分桶）：元数据查询约 1-2 秒，采纳时要按 id 回查。
     """
     try:
         return service.get_proposals(
             db, include_snapshots=include_snapshots, force=refresh,
+            connection_id=connection_id,
         )
     except RuntimeError as e:
         raise HTTPException(status_code=503, detail=str(e)) from None

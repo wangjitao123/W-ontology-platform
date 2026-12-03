@@ -4,11 +4,17 @@
       <div>
         <h2 class="disc-title">从表结构自动发现本体</h2>
         <p class="disc-sub">
-          扫描 Doris 的 <code>dwh_dwd</code> / <code>dwh_dws</code> / <code>dwh_ads</code>，
-          按列名前缀家族推导对象类型候选。<strong>不调 LLM</strong>，每条候选都能说清依据。
+          选一个数据源扫描，按列名前缀家族推导对象类型候选。
+          <strong>不调 LLM</strong>，每条候选都能说清依据。
         </p>
       </div>
       <div class="disc-head__actions">
+        <select v-model="connectionId" class="disc-select" @change="doScan(false)">
+          <option value="">默认（doris-dwh 三层：dwd/dws/ads）</option>
+          <option v-for="c in connections" :key="c.id" :value="c.id">
+            {{ c.name }}（{{ c.database }}）
+          </option>
+        </select>
         <button class="btn-ghost" :disabled="scanning" @click="doScan(true)">
           {{ scanning ? '扫描中...' : '重新扫描' }}
         </button>
@@ -192,6 +198,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { discoveryApi, type AdoptResult, type DiscoveryProposal, type DiscoveryScanResult } from '../../api/discovery'
+import { listConnections } from '../../api/connection'
 
 const result = ref<DiscoveryScanResult | null>(null)
 const scanning = ref(false)
@@ -199,14 +206,27 @@ const adopting = ref(false)
 const errorMsg = ref('')
 const selected = ref<string[]>([])
 const adoptResult = ref<AdoptResult | null>(null)
+const connections = ref<Array<{ id: string; name: string; database?: string }>>([])
+const connectionId = ref('')
 
-onMounted(() => doScan(false))
+onMounted(async () => {
+  // 连接列表加载失败不阻塞扫描（不传 connection_id 就是原来的 Doris 行为）
+  try {
+    const rows = await listConnections({ category: 'database' })
+    connections.value = (rows || []).map((c: any) => ({
+      id: c.id, name: c.name, database: c.database,
+    }))
+  } catch {
+    connections.value = []
+  }
+  await doScan(false)
+})
 
 async function doScan(refresh: boolean) {
   scanning.value = true
   errorMsg.value = ''
   try {
-    result.value = await discoveryApi.scan(refresh)
+    result.value = await discoveryApi.scan(refresh, connectionId.value || undefined)
     // 默认勾上高置信、非已存在的实体候选——这是"直接能用"的那批
     selected.value = result.value.entities
       .filter(p => p.confidence === 'high' && !p.existing)
@@ -262,7 +282,8 @@ async function doAdopt() {
 .disc-title { font-size: 20px; font-weight: 700; margin: 0; color: var(--neutral-900); }
 .disc-sub { font-size: 13px; color: var(--neutral-500); margin: 6px 0 0; max-width: 720px; line-height: 1.6; }
 .disc-sub code { background: var(--neutral-100); padding: 1px 5px; border-radius: 3px; font-size: 12px; }
-.disc-head__actions { display: flex; gap: 10px; flex-shrink: 0; }
+.disc-head__actions { display: flex; gap: 10px; flex-shrink: 0; align-items: center; }
+.disc-select { padding: 8px 12px; border-radius: 6px; border: 1px solid var(--neutral-200); background: #fff; font-size: 13px; max-width: 280px; cursor: pointer; }
 
 .btn-primary { padding: 8px 18px; border-radius: 6px; border: none; background: var(--semantic-600); color: #fff; font-size: 13px; font-weight: 500; cursor: pointer; text-decoration: none; display: inline-block; }
 .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }

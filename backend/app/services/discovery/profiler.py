@@ -149,26 +149,62 @@ def _row_estimate(cur, schema: str, table: str) -> int | None:
         return None
 
 
-def _with_doris_conn(db):
-    """拿到 doris-dwh 的裸连接（凭据在 vault 里，不在这里解密码）。
+def _with_doris_conn(db, connection_id: str | None = None):
+    """拿到数据源裸连接（凭据在 vault 里，不在这里解密码）。
+
+    不传 connection_id 时默认 doris-dwh（历史行为）；传了就按 id 取，
+    这样 MOM MySQL / 其他已注册连接也能扫。
 
     返回一个上下文管理器；调用方用 `with _with_doris_conn(db) as raw:`。
     """
     from app.models.connection import Connection
     from app.services.data_plane.connection_service import ConnectionService
 
-    conn_row = db.query(Connection).filter(Connection.name == "doris-dwh").first()
-    if conn_row is None:
-        raise RuntimeError("找不到名为 doris-dwh 的数据库连接，无法扫描表结构")
+    query = db.query(Connection)
+    if connection_id:
+        conn_row = query.filter(Connection.id == connection_id).first()
+        if conn_row is None:
+            raise RuntimeError(f"找不到连接 {connection_id}，无法扫描表结构")
+    else:
+        conn_row = query.filter(Connection.name == "doris-dwh").first()
+        if conn_row is None:
+            raise RuntimeError("找不到名为 doris-dwh 的数据库连接，无法扫描表结构")
     return ConnectionService(db).with_conn(conn_row.id)
 
 
-def scan(db, schemas: tuple[str, ...] = tuple(LAYERS)) -> list[TableMeta]:
-    """扫描指定 schema 的全部表与列。"""
+def connection_database(db, connection_id: str | None = None) -> str:
+    """取连接的默认库名（MySQL 单库扫描时当 schema 用）。"""
+    from app.models.connection import Connection
+
+    query = db.query(Connection)
+    if connection_id:
+        conn_row = query.filter(Connection.id == connection_id).first()
+    else:
+        conn_row = query.filter(Connection.name == "doris-dwh").first()
+    return (conn_row.database or "") if conn_row else ""
+
+
+def scan(db, schemas: tuple[str, ...] | None = None,
+         connection_id: str | None = None) -> list[TableMeta]:
+    """扫描指定 schema 的全部表与列。
+
+    schemas 不传时：
+      - 默认 doris-dwh → 扫 LAYERS 三层（历史行为）
+      - 传了 connection_id → 按该连接的 database 当唯一 schema（适合 MOM MySQL）
+    """
+    if schemas is None:
+        if connection_id:
+            default_db = connection_database(db, connection_id)
+            if not default_db:
+                raise RuntimeError("该连接没配 database，无法确定扫描范围")
+            schemas = (default_db,)
+        else:
+            schemas = tuple(LAYERS)
+
     placeholders = ",".join(["%s"] * len(schemas))
     tables: dict[tuple[str, str], TableMeta] = {}
 
-    with _with_doris_conn(db) as conn:
+    with _with_doris_conn(db, connection_id) as conn:
         cur = conn.cursor()
         cur.execute(
             f"SELECT table_schema, table_name FROM information_schema.tables "

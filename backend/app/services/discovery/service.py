@@ -43,8 +43,9 @@ logger = logging.getLogger(__name__)
 
 # 扫描结果缓存：165 张表 4246 列的元数据查询 ~1-2 秒，
 # 但采纳时要按 id 回查候选，不能每次都重扫。
+# 按 connection_id 分桶：换库后不能读到上一个库的候选。
 _CACHE_TTL_SECONDS = 120.0
-_cache: dict[str, Any] = {"at": 0.0, "data": None}
+_cache: dict[str, dict[str, Any]] = {}
 
 
 def _annotate_existing(db, data: dict[str, Any]) -> None:
@@ -86,26 +87,34 @@ def _annotate_existing(db, data: dict[str, Any]) -> None:
             p["similarTo"] = sorted(similar)
 
 
-def get_proposals(db, *, include_snapshots: bool = True, force: bool = False) -> dict[str, Any]:
-    """扫描并推导候选（带缓存）。"""
-    now = time.monotonic()
-    if (
-        not force
-        and _cache["data"] is not None
-        and now - _cache["at"] < _CACHE_TTL_SECONDS
-    ):
-        return _cache["data"]
+def get_proposals(db, *, include_snapshots: bool = True, force: bool = False,
+                  connection_id: str | None = None) -> dict[str, Any]:
+    """扫描并推导候选（带缓存）。
 
-    tables = scan(db)
+    connection_id 不传时扫默认的 doris-dwh（三层）；传了扫该连接的库
+    （例如 MOM MySQL，按连接的 database 当唯一 schema）。
+    缓存按 connection_id 分开，避免换库后读到上一个库的候选。
+    """
+    now = time.monotonic()
+    cache_key = connection_id or "__default__"
+    bucket = _cache.setdefault(cache_key, {"at": 0.0, "data": None})
+    if not force and bucket["data"] is not None and now - bucket["at"] < _CACHE_TTL_SECONDS:
+        return bucket["data"]
+
+    tables = scan(db, connection_id=connection_id)
     data = build_proposals(tables, include_snapshots=include_snapshots)
     _annotate_existing(db, data)
     data["scannedAt"] = time.strftime("%Y-%m-%d %H:%M:%S")
-    _cache["at"], _cache["data"] = now, data
+    data["connectionId"] = connection_id or ""
+    bucket["at"], bucket["data"] = now, data
     return data
 
 
-def reset_cache() -> None:
-    _cache["at"], _cache["data"] = 0.0, None
+def reset_cache(connection_id: str | None = None) -> None:
+    if connection_id:
+        _cache.pop(connection_id, None)
+    else:
+        _cache.clear()
 
 
 def _index_by_id(data: dict[str, Any]) -> dict[str, dict]:
