@@ -40,15 +40,15 @@ cubes:
       s.stock_num,
       s.total_num,
       s.updated_at
-    FROM dwh_ods.ods_wms_edd_wms_stock_30mi s
+    FROM dwh_ods.ods_wms_edd_wms_stock_rt s
     LEFT JOIN (
       SELECT warehouse_code, MAX(warehouse_name) AS wn
-      FROM dwh_ods.ods_wms_edd_wms_materiel_stock_30mi
+      FROM dwh_ods.ods_wms_edd_wms_materiel_stock_rt
       GROUP BY warehouse_code
     ) w ON s.warehouse_code = w.warehouse_code
     LEFT JOIN (
       SELECT materiel_code, MAX(materiel_name) AS mn
-      FROM dwh_ods.ods_wms_edd_wms_inbound_materiels_30mi
+      FROM dwh_ods.ods_wms_edd_wms_inbound_materiels_rt
       GROUP BY materiel_code
     ) m ON s.materiel_code = m.materiel_code
 
@@ -92,7 +92,7 @@ cubes:
       prd: K01
       grain: 物料 × 仓库
       owner: WMS
-      source_table: dwh_ods.ods_wms_edd_wms_stock_30mi
+      source_table: dwh_ods.ods_wms_edd_wms_stock_rt
       unit: 件
       synonyms: [库存总量, 总库存, 库存规模, 库存量, 现存多少, 在库数量]
   - name: stock_available
@@ -104,7 +104,7 @@ cubes:
       prd: K02
       grain: 物料 × 仓库
       owner: WMS
-      source_table: dwh_ods.ods_wms_edd_wms_stock_30mi
+      source_table: dwh_ods.ods_wms_edd_wms_stock_rt
       unit: 件
       synonyms: [可用库存, 可用数量, 未占用数量, 可发库存, 可动用量]
 
@@ -121,7 +121,7 @@ cubes:
       factory_code, factory_name,
       area_code, area_name, location_code, location_name,
       stock_num, stocked_time, updated_time
-    FROM dwh_ods.ods_wms_edd_wms_materiel_stock_30mi
+    FROM dwh_ods.ods_wms_edd_wms_materiel_stock_rt
 
   dimensions:
   - name: materiel_code
@@ -188,7 +188,7 @@ cubes:
       prd: K03,K04,K05,K06
       grain: 入库单 × 物料 × 库位
       owner: WMS
-      source_table: dwh_ods.ods_wms_edd_wms_materiel_stock_30mi
+      source_table: dwh_ods.ods_wms_edd_wms_materiel_stock_rt
       unit: 件
       synonyms: [库存分布, 在库数量, 库位库存, 供应商库存]
 
@@ -200,7 +200,7 @@ cubes:
     SELECT inbound_no, factory_code, factory_name, warehouse_code, warehouse_name,
            supplier_code, supplier_name, inbound_type, inbound_state, inbound_time,
            created_time, updated_time
-    FROM dwh_ods.ods_wms_edd_wms_inbound_order_30mi
+    FROM dwh_ods.ods_wms_edd_wms_inbound_order_rt
 
   dimensions:
   - name: inbound_no
@@ -273,7 +273,7 @@ cubes:
       prd: I01
       grain: 入库单
       owner: WMS
-      source_table: dwh_ods.ods_wms_edd_wms_inbound_order_30mi
+      source_table: dwh_ods.ods_wms_edd_wms_inbound_order_rt
       unit: 单
       synonyms: [入库单数, 入库了几单, 入库单量]
 
@@ -290,8 +290,8 @@ cubes:
       o.warehouse_code, o.warehouse_name,
       r.actual_num, r.received_num,
       r.created_time, r.updated_time
-    FROM dwh_ods.ods_wms_edd_wms_inbound_materiels_30mi r
-    LEFT JOIN dwh_ods.ods_wms_edd_wms_inbound_order_30mi o
+    FROM dwh_ods.ods_wms_edd_wms_inbound_materiels_rt r
+    LEFT JOIN dwh_ods.ods_wms_edd_wms_inbound_order_rt o
       ON r.inbound_no = o.inbound_no
 
   dimensions:
@@ -348,7 +348,7 @@ cubes:
       prd: I02
       grain: 入库单 × 行号
       owner: WMS
-      source_table: dwh_ods.ods_wms_edd_wms_inbound_materiels_30mi
+      source_table: dwh_ods.ods_wms_edd_wms_inbound_materiels_rt
       unit: 件
       synonyms: [入库量, 收货量, 收了多少件, 实收数量]
 
@@ -361,7 +361,7 @@ cubes:
   sql: |
     SELECT outbound_no, factory_code, factory_name, warehouse_code, warehouse_name,
            required_type, outbound_state, outbound_time, created_time, updated_time
-    FROM dwh_ods.ods_wms_edd_wms_outbound_order_30mi
+    FROM dwh_ods.ods_wms_edd_wms_outbound_order_rt
 
   dimensions:
   - name: outbound_no
@@ -432,7 +432,7 @@ cubes:
       prd: O01
       grain: 出库单
       owner: WMS
-      source_table: dwh_ods.ods_wms_edd_wms_outbound_order_30mi
+      source_table: dwh_ods.ods_wms_edd_wms_outbound_order_rt
       unit: 单
       synonyms: [出库单数, 发了多少单, 出库单量]
   - name: received_order_count
@@ -445,7 +445,7 @@ cubes:
       prd: O03
       grain: 出库单
       owner: WMS
-      source_table: dwh_ods.ods_wms_edd_wms_outbound_order_30mi
+      source_table: dwh_ods.ods_wms_edd_wms_outbound_order_rt
       unit: 单
       synonyms: [已收货的出库单, 线边收货的出库单]
   - name: pending_order_count
@@ -458,7 +458,7 @@ cubes:
       prd: O04
       grain: 出库单
       owner: WMS
-      source_table: dwh_ods.ods_wms_edd_wms_outbound_order_30mi
+      source_table: dwh_ods.ods_wms_edd_wms_outbound_order_rt
       unit: 单
       synonyms: [未收货的出库单, 待收货出库单]
 
@@ -477,8 +477,8 @@ cubes:
       o.required_type,
       r.num, r.received_num,
       r.received_time, r.created_time, r.updated_time
-    FROM dwh_ods.ods_wms_edd_wms_outbound_materiels_30mi r
-    LEFT JOIN dwh_ods.ods_wms_edd_wms_outbound_order_30mi o
+    FROM dwh_ods.ods_wms_edd_wms_outbound_materiels_rt r
+    LEFT JOIN dwh_ods.ods_wms_edd_wms_outbound_order_rt o
       ON r.outbound_no = o.outbound_no
 
   dimensions:
@@ -558,7 +558,7 @@ cubes:
       prd: O02
       grain: 出库单 × 行号
       owner: WMS
-      source_table: dwh_ods.ods_wms_edd_wms_outbound_materiels_30mi
+      source_table: dwh_ods.ods_wms_edd_wms_outbound_materiels_rt
       unit: 件
       synonyms: [出库量, 发了多少, 出库了多少, 发货数量]
   - name: outbound_received_qty
@@ -570,6 +570,6 @@ cubes:
       prd: O05
       grain: 出库单 × 行号
       owner: WMS
-      source_table: dwh_ods.ods_wms_edd_wms_outbound_materiels_30mi
+      source_table: dwh_ods.ods_wms_edd_wms_outbound_materiels_rt
       unit: 件
       synonyms: [上线量, 实际收货数, 线边收货量]

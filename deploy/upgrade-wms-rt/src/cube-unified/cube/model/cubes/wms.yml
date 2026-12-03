@@ -1,0 +1,575 @@
+# ============================================================
+# WMS 库存出入库语义层（PRD: AI问数-WMS库存出入库-指标业务定义-V1.1）
+#
+# 数据源：dwh_ods 库，6 张 ODS 表（30 分钟微批）
+#
+# ⚠️ 表名和字段名是 **materiel** 不是 material（法语拼法）。
+#    PRD 附录写的是 material，实际库里全是 materiel —— 按实际写。
+#
+# ⚠️ 明细表（表3/表4）没有 factory/warehouse 字段，
+#    所以 I02/O02/O05 必须 LEFT JOIN 头表拿工厂仓库。
+#    实测 join 不上头表的行：出库 496 行（0.18%）、入库 3 行，
+#    这些行工厂仓库为空，按工厂筛选时会漏掉，属上游数据问题。
+#
+# ⚠️ 表1 没有 materiel_name / warehouse_name，
+#    PRD 却要求输出这两个名字。这里用两张小映射子查询补：
+#      物料名 ← 表3 按 materiel_code 去重（539k 行，0.21s）
+#      仓库名 ← 表2 按 warehouse_code 去重（250k 行，0.04s）
+#    实测不放大行数（21403 行进 21403 行出），SUM 结果一致。
+#
+# ⚠️ 冻结/占用/在途：表1 有字段，但 PRD 明确"本期不做"（QB-2）。
+#    所以这里**故意不建这三个 measure** —— 问到时 Cube 报 member
+#    不存在，正好走标准拒答，不会给出一个"能算但不该给"的数字。
+# ============================================================
+
+cubes:
+
+# ── 库存（仓级汇总）  表1 ──────────────────────────────────
+# K01 库存总量 = SUM(total_num)
+# K02 可用库存量 = SUM(stock_num)
+- name: wms_stock
+  title: WMS 库存（仓级）
+  sql: |
+    SELECT
+      s.materiel_code,
+      m.mn            AS materiel_name,
+      s.warehouse_code,
+      w.wn            AS warehouse_name,
+      s.factory_code,
+      s.factory_name,
+      s.stock_num,
+      s.total_num,
+      s.updated_at
+    FROM dwh_ods.ods_wms_edd_wms_stock_rt s
+    LEFT JOIN (
+      SELECT warehouse_code, MAX(warehouse_name) AS wn
+      FROM dwh_ods.ods_wms_edd_wms_materiel_stock_rt
+      GROUP BY warehouse_code
+    ) w ON s.warehouse_code = w.warehouse_code
+    LEFT JOIN (
+      SELECT materiel_code, MAX(materiel_name) AS mn
+      FROM dwh_ods.ods_wms_edd_wms_inbound_materiels_rt
+      GROUP BY materiel_code
+    ) m ON s.materiel_code = m.materiel_code
+
+  dimensions:
+  - name: materiel_code
+    title: 物料编码
+    sql: materiel_code
+    type: string
+  - name: materiel_name
+    title: 物料名称
+    sql: materiel_name
+    type: string
+  - name: warehouse_code
+    title: 仓库编码
+    sql: warehouse_code
+    type: string
+  - name: warehouse_name
+    title: 仓库名称
+    sql: warehouse_name
+    type: string
+  - name: factory_code
+    title: 工厂编码
+    sql: factory_code
+    type: string
+  - name: factory_name
+    title: 工厂名称
+    sql: factory_name
+    type: string
+  - name: updated_at
+    title: 数据更新时间
+    sql: updated_at
+    type: time
+
+  measures:
+  - name: stock_total
+    title: 库存总量
+    sql: total_num
+    type: sum
+    description: 'K01 库存总量（件）。表 total_num 求和。无数据返回空列表，不做四舍五入。'
+    meta:
+      prd: K01
+      grain: 物料 × 仓库
+      owner: WMS
+      source_table: dwh_ods.ods_wms_edd_wms_stock_rt
+      unit: 件
+      synonyms: [库存总量, 总库存, 库存规模, 库存量, 现存多少, 在库数量]
+  - name: stock_available
+    title: 可用库存量
+    sql: stock_num
+    type: sum
+    description: 'K02 可用库存量（件）。口径=stock_num，不含占用。'
+    meta:
+      prd: K02
+      grain: 物料 × 仓库
+      owner: WMS
+      source_table: dwh_ods.ods_wms_edd_wms_stock_rt
+      unit: 件
+      synonyms: [可用库存, 可用数量, 未占用数量, 可发库存, 可动用量]
+
+# ── 物料库存明细  表2 ─────────────────────────────────────
+# K03 物料库存分布 / K04 某库区库位库存 / K05 时间段入库的库存 / K06 供应商库存分布
+# 四个是**同一个度量** SUM(stock_num)，只是分组维度和过滤条件不同。
+# 单独建 4 个 measure 会让口径分散，所以只建一个 stock_qty。
+- name: wms_material_stock
+  title: WMS 物料库存（明细）
+  sql: |
+    SELECT
+      materiel_code, supplier_code, inbound_no,
+      warehouse_code, warehouse_name,
+      factory_code, factory_name,
+      area_code, area_name, location_code, location_name,
+      stock_num, stocked_time, updated_time
+    FROM dwh_ods.ods_wms_edd_wms_materiel_stock_rt
+
+  dimensions:
+  - name: materiel_code
+    title: 物料编码
+    sql: materiel_code
+    type: string
+  - name: supplier_code
+    title: 供应商编码
+    sql: supplier_code
+    type: string
+  - name: warehouse_code
+    title: 仓库编码
+    sql: warehouse_code
+    type: string
+  - name: warehouse_name
+    title: 仓库名称
+    sql: warehouse_name
+    type: string
+  - name: factory_code
+    title: 工厂编码
+    sql: factory_code
+    type: string
+  - name: factory_name
+    title: 工厂名称
+    sql: factory_name
+    type: string
+  - name: area_code
+    title: 库区编码
+    sql: area_code
+    type: string
+  - name: area_name
+    title: 库区名称
+    sql: area_name
+    type: string
+  - name: location_code
+    title: 库位编码
+    sql: location_code
+    type: string
+  - name: location_name
+    title: 库位名称
+    sql: location_name
+    type: string
+  - name: inbound_no
+    title: 入库单号
+    sql: inbound_no
+    type: string
+  - name: stocked_time
+    title: 入库时间
+    description: 'K05 按这个时间范围筛选"某个时间段入库、现在还在库"的库存'
+    sql: stocked_time
+    type: time
+  - name: updated_time
+    title: 数据更新时间
+    sql: updated_time
+    type: time
+
+  measures:
+  - name: stock_qty
+    title: 在库数量
+    sql: stock_num
+    type: sum
+    description: 'K03/K04/K05/K06 共用。按库区/库位/供应商等维度分组即得分布；按 stocked_time 过滤即得"某时段入库的库存"。'
+    meta:
+      prd: K03,K04,K05,K06
+      grain: 入库单 × 物料 × 库位
+      owner: WMS
+      source_table: dwh_ods.ods_wms_edd_wms_materiel_stock_rt
+      unit: 件
+      synonyms: [库存分布, 在库数量, 库位库存, 供应商库存]
+
+# ── 入库单（头表）  表5 ──────────────────────────────────
+# I01 入库单量 = COUNT(*)
+- name: wms_inbound_order
+  title: WMS 入库单
+  sql: |
+    SELECT inbound_no, factory_code, factory_name, warehouse_code, warehouse_name,
+           supplier_code, supplier_name, inbound_type, inbound_state, inbound_time,
+           created_time, updated_time
+    FROM dwh_ods.ods_wms_edd_wms_inbound_order_rt
+
+  dimensions:
+  - name: inbound_no
+    title: 入库单号
+    sql: inbound_no
+    type: string
+  - name: factory_code
+    title: 工厂编码
+    sql: factory_code
+    type: string
+  - name: factory_name
+    title: 工厂名称
+    sql: factory_name
+    type: string
+  - name: warehouse_code
+    title: 仓库编码
+    sql: warehouse_code
+    type: string
+  - name: warehouse_name
+    title: 仓库名称
+    sql: warehouse_name
+    type: string
+  - name: supplier_code
+    title: 供应商编码
+    sql: supplier_code
+    type: string
+  - name: supplier_name
+    title: 供应商名称
+    sql: supplier_name
+    type: string
+  - name: inbound_type
+    title: 入库类型
+    description: 'B04 枚举展示中文。取值见 PRD 附录2.1（29 种）'
+    sql: |
+      CASE inbound_type
+        WHEN 1 THEN '采购订单入库' WHEN 2 THEN '生产退料入库'
+        WHEN 4 THEN '售后调拨入库' WHEN 7 THEN '手动新增调拨单入库'
+        WHEN 8 THEN '整车调拨入库' WHEN 9 THEN '改制旧件退货'
+        WHEN 11 THEN '整车采购订单入库' WHEN 12 THEN '制造退料入库'
+        WHEN 13 THEN '送检单入库' WHEN 14 THEN '试制-领用退回入库'
+        WHEN 15 THEN '试制-厂家以旧换新' WHEN 16 THEN '试制-厂家赠送样件'
+        WHEN 17 THEN '试制-自采入库' WHEN 18 THEN '试制-拆车件入库'
+        WHEN 19 THEN '销售订单-配件退货入库' WHEN 20 THEN '领用归还入库'
+        WHEN 24 THEN '旧件回运入库' WHEN 25 THEN '三方物流入库'
+        WHEN 26 THEN '盘盈入库' WHEN 27 THEN '移库入库'
+        WHEN 28 THEN '试制-成品生产入库' WHEN 29 THEN '拆解生产入库'
+        WHEN 30 THEN '生产领料自动调入' WHEN 31 THEN 'SPM生产订单入库'
+        WHEN 32 THEN 'MES生产订单入库' WHEN 33 THEN '售后-试制拆分免费入库'
+        WHEN 34 THEN 'MOM生产订单入库' WHEN 35 THEN '反冲入库'
+        WHEN 36 THEN '收货完成确认入库'
+        ELSE CONCAT('未知入库类型(', inbound_type, ')')
+      END
+    type: string
+  - name: inbound_time
+    title: 入库时间
+    description: '期间统计口径。PRD B02：未指定时间默认当日'
+    sql: inbound_time
+    type: time
+  - name: created_time
+    title: 创建时间
+    sql: created_time
+    type: time
+
+  measures:
+  - name: inbound_order_count
+    title: 入库单量
+    type: count
+    description: 'I01 期间内入库单数量（单）。PRD 时间字段用 inbound_time。'
+    meta:
+      prd: I01
+      grain: 入库单
+      owner: WMS
+      source_table: dwh_ods.ods_wms_edd_wms_inbound_order_rt
+      unit: 单
+      synonyms: [入库单数, 入库了几单, 入库单量]
+
+# ── 入库物料（行表）  表3 ────────────────────────────────
+# I02 入库实收数量 = SUM(received_num)，期间归属 created_time
+# 表3 没有工厂/仓库，JOIN 表5 补
+- name: wms_inbound_material
+  title: WMS 入库物料明细
+  sql: |
+    SELECT
+      r.inbound_no, r.materiel_code, r.materiel_name,
+      r.supplier_code, r.supplier_name,
+      o.factory_code, o.factory_name,
+      o.warehouse_code, o.warehouse_name,
+      r.actual_num, r.received_num,
+      r.created_time, r.updated_time
+    FROM dwh_ods.ods_wms_edd_wms_inbound_materiels_rt r
+    LEFT JOIN dwh_ods.ods_wms_edd_wms_inbound_order_rt o
+      ON r.inbound_no = o.inbound_no
+
+  dimensions:
+  - name: inbound_no
+    title: 入库单号
+    sql: inbound_no
+    type: string
+  - name: materiel_code
+    title: 物料编码
+    sql: materiel_code
+    type: string
+  - name: materiel_name
+    title: 物料名称
+    sql: materiel_name
+    type: string
+  - name: supplier_code
+    title: 供应商编码
+    sql: supplier_code
+    type: string
+  - name: supplier_name
+    title: 供应商名称
+    sql: supplier_name
+    type: string
+  - name: factory_code
+    title: 工厂编码
+    description: '来自头表 表5（行表本身没有）'
+    sql: factory_code
+    type: string
+  - name: factory_name
+    title: 工厂名称
+    sql: factory_name
+    type: string
+  - name: warehouse_code
+    title: 仓库编码
+    sql: warehouse_code
+    type: string
+  - name: warehouse_name
+    title: 仓库名称
+    sql: warehouse_name
+    type: string
+  - name: created_time
+    title: 创建时间
+    description: 'I02 期间归属字段'
+    sql: created_time
+    type: time
+
+  measures:
+  - name: inbound_received_qty
+    title: 入库实收数量
+    sql: received_num
+    type: sum
+    description: 'I02 期间内实际入库总数量（件）。期间归属 created_time。'
+    meta:
+      prd: I02
+      grain: 入库单 × 行号
+      owner: WMS
+      source_table: dwh_ods.ods_wms_edd_wms_inbound_materiels_rt
+      unit: 件
+      synonyms: [入库量, 收货量, 收了多少件, 实收数量]
+
+# ── 出库单（头表）  表6 ──────────────────────────────────
+# O01 出库单量 = COUNT(*)
+# O03 线边收货出库单 = COUNT(outbound_state=3)
+# O04 线边未收货出库单 = COUNT(outbound_state in (1,2))
+- name: wms_outbound_order
+  title: WMS 出库单
+  sql: |
+    SELECT outbound_no, factory_code, factory_name, warehouse_code, warehouse_name,
+           required_type, outbound_state, outbound_time, created_time, updated_time
+    FROM dwh_ods.ods_wms_edd_wms_outbound_order_rt
+
+  dimensions:
+  - name: outbound_no
+    title: 出库单号
+    sql: outbound_no
+    type: string
+  - name: factory_code
+    title: 工厂编码
+    sql: factory_code
+    type: string
+  - name: factory_name
+    title: 工厂名称
+    sql: factory_name
+    type: string
+  - name: warehouse_code
+    title: 仓库编码
+    sql: warehouse_code
+    type: string
+  - name: warehouse_name
+    title: 仓库名称
+    sql: warehouse_name
+    type: string
+  - name: required_type
+    title: 出库类型
+    description: 'B04 枚举展示中文。取值见 PRD 附录2.2（31 种）'
+    sql: |
+      CASE required_type
+        WHEN 1 THEN '日料单' WHEN 2 THEN '看板单' WHEN 3 THEN '补料单'
+        WHEN 6 THEN '退回厂家' WHEN 7 THEN '调拨' WHEN 8 THEN '质量问题补料'
+        WHEN 9 THEN '物流料损补料' WHEN 10 THEN '电池预装生产领料'
+        WHEN 11 THEN '配件销售订单' WHEN 12 THEN '采购退货订单'
+        WHEN 13 THEN '整车调拨单' WHEN 14 THEN '整车销售单'
+        WHEN 15 THEN '质检领用' WHEN 16 THEN '京深问题补料'
+        WHEN 17 THEN 'VDM装车' WHEN 18 THEN 'VDM试验' WHEN 19 THEN 'VDM其他'
+        WHEN 20 THEN 'SAP反冲' WHEN 21 THEN '领用出库' WHEN 22 THEN '旧件出库'
+        WHEN 23 THEN '盘亏出库' WHEN 25 THEN '移库出库' WHEN 26 THEN '售后零售'
+        WHEN 27 THEN '占用拣货' WHEN 28 THEN '报废出库' WHEN 29 THEN '生产领料'
+        WHEN 30 THEN '海外售后销售' WHEN 31 THEN '报废订单管理'
+        ELSE CONCAT('未知出库类型(', required_type, ')')
+      END
+    type: string
+  - name: outbound_state
+    title: 出库单状态
+    description: 'B04 枚举展示中文。1待收货 2收货中 3已收货 4已出库 5已拒收'
+    sql: |
+      CASE outbound_state
+        WHEN 1 THEN '待收货' WHEN 2 THEN '收货中' WHEN 3 THEN '已收货'
+        WHEN 4 THEN '已出库' WHEN 5 THEN '已拒收'
+        ELSE CONCAT('未知状态(', outbound_state, ')')
+      END
+    type: string
+  - name: outbound_time
+    title: 出库时间
+    description: '期间统计口径。PRD B02：未指定时间默认当日'
+    sql: outbound_time
+    type: time
+  - name: created_time
+    title: 创建时间
+    sql: created_time
+    type: time
+
+  measures:
+  - name: outbound_order_count
+    title: 出库单量
+    type: count
+    description: 'O01 期间内出库单数量（单）。PRD 时间字段用 outbound_time。'
+    meta:
+      prd: O01
+      grain: 出库单
+      owner: WMS
+      source_table: dwh_ods.ods_wms_edd_wms_outbound_order_rt
+      unit: 单
+      synonyms: [出库单数, 发了多少单, 出库单量]
+  - name: received_order_count
+    title: 线边收货出库单量
+    type: count
+    filters:
+    - sql: "{CUBE}.outbound_state = 3"
+    description: 'O03 状态=已收货(3)的出库单数量。注意 filters 用的是原始字段，不是中文化后的维度。'
+    meta:
+      prd: O03
+      grain: 出库单
+      owner: WMS
+      source_table: dwh_ods.ods_wms_edd_wms_outbound_order_rt
+      unit: 单
+      synonyms: [已收货的出库单, 线边收货的出库单]
+  - name: pending_order_count
+    title: 线边未收货出库单量
+    type: count
+    filters:
+    - sql: "{CUBE}.outbound_state IN (1, 2)"
+    description: 'O04 状态=待收货(1)/收货中(2)的出库单数量'
+    meta:
+      prd: O04
+      grain: 出库单
+      owner: WMS
+      source_table: dwh_ods.ods_wms_edd_wms_outbound_order_rt
+      unit: 单
+      synonyms: [未收货的出库单, 待收货出库单]
+
+# ── 出库物料（行表）  表4 ────────────────────────────────
+# O02 出库数量 = SUM(num)，期间归属 created_time
+# O05 线边收货数量 = SUM(received_num)，期间归属 received_time
+# 表4 没有工厂/仓库，JOIN 表6 补
+- name: wms_outbound_material
+  title: WMS 出库物料明细
+  sql: |
+    SELECT
+      r.outbound_no, r.materiel_code, r.materiel_name,
+      r.supplier_code, r.supplier_name,
+      o.factory_code, o.factory_name,
+      o.warehouse_code, o.warehouse_name,
+      o.required_type,
+      r.num, r.received_num,
+      r.received_time, r.created_time, r.updated_time
+    FROM dwh_ods.ods_wms_edd_wms_outbound_materiels_rt r
+    LEFT JOIN dwh_ods.ods_wms_edd_wms_outbound_order_rt o
+      ON r.outbound_no = o.outbound_no
+
+  dimensions:
+  - name: outbound_no
+    title: 出库单号
+    sql: outbound_no
+    type: string
+  - name: materiel_code
+    title: 物料编码
+    sql: materiel_code
+    type: string
+  - name: materiel_name
+    title: 物料名称
+    sql: materiel_name
+    type: string
+  - name: supplier_code
+    title: 供应商编码
+    sql: supplier_code
+    type: string
+  - name: supplier_name
+    title: 供应商名称
+    sql: supplier_name
+    type: string
+  - name: factory_code
+    title: 工厂编码
+    description: '来自头表 表6（行表本身没有）'
+    sql: factory_code
+    type: string
+  - name: factory_name
+    title: 工厂名称
+    sql: factory_name
+    type: string
+  - name: warehouse_code
+    title: 仓库编码
+    sql: warehouse_code
+    type: string
+  - name: warehouse_name
+    title: 仓库名称
+    sql: warehouse_name
+    type: string
+  - name: required_type
+    title: 出库类型
+    sql: |
+      CASE required_type
+        WHEN 1 THEN '日料单' WHEN 2 THEN '看板单' WHEN 3 THEN '补料单'
+        WHEN 6 THEN '退回厂家' WHEN 7 THEN '调拨' WHEN 8 THEN '质量问题补料'
+        WHEN 9 THEN '物流料损补料' WHEN 10 THEN '电池预装生产领料'
+        WHEN 11 THEN '配件销售订单' WHEN 12 THEN '采购退货订单'
+        WHEN 13 THEN '整车调拨单' WHEN 14 THEN '整车销售单'
+        WHEN 15 THEN '质检领用' WHEN 16 THEN '京深问题补料'
+        WHEN 17 THEN 'VDM装车' WHEN 18 THEN 'VDM试验' WHEN 19 THEN 'VDM其他'
+        WHEN 20 THEN 'SAP反冲' WHEN 21 THEN '领用出库' WHEN 22 THEN '旧件出库'
+        WHEN 23 THEN '盘亏出库' WHEN 25 THEN '移库出库' WHEN 26 THEN '售后零售'
+        WHEN 27 THEN '占用拣货' WHEN 28 THEN '报废出库' WHEN 29 THEN '生产领料'
+        WHEN 30 THEN '海外售后销售' WHEN 31 THEN '报废订单管理'
+        ELSE CONCAT('未知出库类型(', required_type, ')')
+      END
+    type: string
+  - name: created_time
+    title: 创建时间
+    description: 'O02 期间归属字段'
+    sql: created_time
+    type: time
+  - name: received_time
+    title: 收货时间
+    description: 'O05 期间归属字段（线边收货数量按收货时间算）'
+    sql: received_time
+    type: time
+
+  measures:
+  - name: outbound_qty
+    title: 出库数量
+    sql: num
+    type: sum
+    description: 'O02 期间内出库总数量（件）。期间归属 created_time。'
+    meta:
+      prd: O02
+      grain: 出库单 × 行号
+      owner: WMS
+      source_table: dwh_ods.ods_wms_edd_wms_outbound_materiels_rt
+      unit: 件
+      synonyms: [出库量, 发了多少, 出库了多少, 发货数量]
+  - name: outbound_received_qty
+    title: 线边收货数量
+    sql: received_num
+    type: sum
+    description: 'O05 线边实际收货（上线）总数量（件）。期间归属 received_time。'
+    meta:
+      prd: O05
+      grain: 出库单 × 行号
+      owner: WMS
+      source_table: dwh_ods.ods_wms_edd_wms_outbound_materiels_rt
+      unit: 件
+      synonyms: [上线量, 实际收货数, 线边收货量]

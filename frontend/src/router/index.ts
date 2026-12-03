@@ -26,6 +26,7 @@ const router = createRouter({
     { path: '/metrics/definitions', name: 'metric-definitions', component: () => import('../views/metrics/MetricDefinitionsView.vue'), meta: { title: '指标定义' } },
     { path: '/metrics/object-bindings', name: 'object-bindings', component: () => import('../views/metrics/ObjectBindingsView.vue'), meta: { title: '对象指标绑定' } },
     { path: '/metrics/constraints', name: 'metrics-constraints', component: () => import('../views/metrics/ConstraintManageView.vue'), meta: { title: '约束管理' } },
+    { path: '/metrics/wiki', name: 'metrics-wiki', component: () => import('../views/metrics/WikiManageView.vue'), meta: { title: '口径知识库' } },
     { path: '/metrics/objects', name: 'metrics-objects', component: () => import('../views/metrics/ObjectMetricsView.vue'), meta: { title: '对象指标' } },
   // 语义层已并入「约束管理」：原来是两个页面看同一批数据（一个只读、一个可编辑），
   // 合并后总览数字搬到了约束管理顶部，这里留重定向，旧书签不会 404。

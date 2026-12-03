@@ -332,6 +332,7 @@ from app.api.v1.object_sets import router as object_sets_router
 from app.api.v1.notifications import router as notifications_router
 from app.api.v1.metrics import router as metrics_router
 from app.api.v1.ask import router as ask_router
+from app.api.v1.wiki import router as wiki_router
 from app.api.v1.semantics import router as semantics_router
 from app.api.v1.pipelines import router as pipelines_router, start_worker as start_pipeline_worker
 from app.api.v1.aip_scenes import router as aip_scenes_router
@@ -744,6 +745,7 @@ app.include_router(object_sets_router, prefix="/api/v1")
 app.include_router(notifications_router, prefix="/api/v1")
 app.include_router(metrics_router, prefix="/api/v1")
 app.include_router(ask_router, prefix="/api/v1")
+app.include_router(wiki_router, prefix="/api/v1")
 app.include_router(semantics_router, prefix="/api/v1")
 app.include_router(pipelines_router, prefix="/api/v1")
 app.include_router(aip_scenes_router, prefix="/api/v1")

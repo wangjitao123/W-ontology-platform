@@ -151,6 +151,7 @@ const navGroups = [
     ]},
     { path: '/metrics/object-bindings', label: '对象指标绑定', icon: ico.agent },
     { path: '/metrics/constraints', label: '约束管理', icon: ico.audit },
+    { path: '/metrics/wiki', label: '口径知识库', icon: ico.catalog },
   ]},
   { label: '运维', items: [
     { path: '/data/connections', label: '数据接入', icon: ico.datasource },
