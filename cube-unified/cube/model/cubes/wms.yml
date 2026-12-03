@@ -112,25 +112,84 @@ cubes:
 # K03 物料库存分布 / K04 某库区库位库存 / K05 时间段入库的库存 / K06 供应商库存分布
 # 四个是**同一个度量** SUM(stock_num)，只是分组维度和过滤条件不同。
 # 单独建 4 个 measure 会让口径分散，所以只建一个 stock_qty。
+#
+# ⚠️ 表2 本身没有 materiel_name / supplier_name 两列（DESC 验证过，29 列），
+#    但 PRD 的 K03/K04/K06 要求按物料名、供应商名过滤/分组。
+#    这里用两张映射子查询补（与 wms_stock 的做法一致，GROUP BY 保证不放大行数）：
+#      物料名   ← 表3 按 materiel_code 去重
+#      供应商名 ← 表5 按 supplier_code 去重
+#    之前版本直接引用 materiel_name 列（表里不存在）→ 凡带物料名过滤的查询
+#    （K03-002/003、K04-001~004、K05-003、K06-001~004 等）全部「上游查询失败」。
+#
+# ⚠️ 表2 的 area_name / location_name 列存在但**稀疏填充**（约 40% 为空，
+#    实测 145658 行里空 area_name 54976 行、空 location_name 58562 行），
+#    而 area_code / location_code 全部有值。空名导致：
+#      a) 按「Q区」过滤漏数据（Q区实际=area_code 'Q' 的全部行）；
+#      b) 分组时同一库区被拆成多行（K03-001 曾返「Q|空|80 + Q|Q区|78」两行）。
+#    修复：名称 = 本行名 → 同编码多数投票名（ROW_NUMBER 取出现最多的）→ 编码兜底。
+#    实测 Q → 'Q区'（150 票 vs 'Q' 123 票），评测口径 Q区=158 恢复正确。
 - name: wms_material_stock
   title: WMS 物料库存（明细）
   sql: |
     SELECT
-      materiel_code, supplier_code, inbound_no,
-      warehouse_code, warehouse_name,
-      factory_code, factory_name,
-      area_code, area_name, location_code, location_name,
-      stock_num, stocked_time, updated_time
-    FROM dwh_ods.ods_wms_edd_wms_materiel_stock_rt
+      s.materiel_code,
+      m.mn            AS materiel_name,
+      s.supplier_code,
+      sp.sn           AS supplier_name,
+      s.inbound_no,
+      s.warehouse_code, s.warehouse_name,
+      s.factory_code, s.factory_name,
+      s.area_code,
+      COALESCE(am.an, NULLIF(s.area_name, ''), s.area_code)  AS area_name,
+      s.location_code,
+      COALESCE(lm.ln, NULLIF(s.location_name, ''), s.location_code) AS location_name,
+      s.stock_num, s.stocked_time, s.updated_time
+    FROM dwh_ods.ods_wms_edd_wms_materiel_stock_rt s
+    LEFT JOIN (
+      SELECT materiel_code, MAX(materiel_name) AS mn
+      FROM dwh_ods.ods_wms_edd_wms_inbound_materiels_rt
+      GROUP BY materiel_code
+    ) m ON s.materiel_code = m.materiel_code
+    LEFT JOIN (
+      SELECT supplier_code, MAX(supplier_name) AS sn
+      FROM dwh_ods.ods_wms_edd_wms_inbound_order_rt
+      GROUP BY supplier_code
+    ) sp ON s.supplier_code = sp.supplier_code
+    LEFT JOIN (
+      SELECT area_code, an FROM (
+        SELECT area_code, NULLIF(area_name, '') AS an,
+               ROW_NUMBER() OVER (PARTITION BY area_code ORDER BY COUNT(*) DESC) AS rn
+        FROM dwh_ods.ods_wms_edd_wms_materiel_stock_rt
+        WHERE NULLIF(area_name, '') IS NOT NULL
+        GROUP BY area_code, NULLIF(area_name, '')
+      ) x WHERE rn = 1
+    ) am ON s.area_code = am.area_code
+    LEFT JOIN (
+      SELECT location_code, ln FROM (
+        SELECT location_code, NULLIF(location_name, '') AS ln,
+               ROW_NUMBER() OVER (PARTITION BY location_code ORDER BY COUNT(*) DESC) AS rn
+        FROM dwh_ods.ods_wms_edd_wms_materiel_stock_rt
+        WHERE NULLIF(location_name, '') IS NOT NULL
+        GROUP BY location_code, NULLIF(location_name, '')
+      ) y WHERE rn = 1
+    ) lm ON s.location_code = lm.location_code
 
   dimensions:
   - name: materiel_code
     title: 物料编码
     sql: materiel_code
     type: string
+  - name: materiel_name
+    title: 物料名称
+    sql: materiel_name
+    type: string
   - name: supplier_code
     title: 供应商编码
     sql: supplier_code
+    type: string
+  - name: supplier_name
+    title: 供应商名称
+    sql: supplier_name
     type: string
   - name: warehouse_code
     title: 仓库编码
