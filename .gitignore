@@ -83,3 +83,7 @@ ktx/
 *.bak
 # 升级包二进制（部署时随包下发，不入库）
 deploy/upgrade-*.zip
+
+# 自动摄取产物（可重新生成，不入库）
+cube-unified/cube/model/cubes/_schema/
+cube-unified/cube/model/cubes/_generated/
