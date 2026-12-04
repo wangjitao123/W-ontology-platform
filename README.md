@@ -35,7 +35,15 @@
 
 ## 系统架构
 
-![ed8bd138-1c86-4393-b56a-97d2dbe182a6](/Users/fuyuxiang/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/fuyuxiangee_cbf4/temp/InputTemp/ed8bd138-1c86-4393-b56a-97d2dbe182a6.png)
+```
+指标层 (Cube)      174 指标 / 59 cube，口径固化在 cube-unified/cube/model/*.yml
+语义层 (SQLite)    口径约束 + 拒答规则，回答时自动挂到结果上
+对象层 (Postgres)  对象索引 + 对象连线物化
+问数入口           POST /api/v1/ask —— 指标路由 + 口径约束 + 拒答规则
+数据权限           ADG 网关：认人 / 表级准入 / 行级隔离 / 列脱敏 / 审计
+```
+
+一句话：**用大模型把自然语言转成受治理的指标查询，答不了的明说，不编数。**
 
 ---
 
@@ -96,9 +104,7 @@
 
 ## 本体构建流水线
 
-![f515b39c-83bc-4b85-aac8-566a618cce74](/Users/fuyuxiang/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/fuyuxiangee_cbf4/temp/InputTemp/f515b39c-83bc-4b85-aac8-566a618cce74.png)
-
-**水合验证** — 4 阶段真实数据验证（SSE 流式推送进度）：
+**构建 → 审核 → 注水 → 发布**，7 项质量门禁。水合验证 4 阶段（SSE 流式推送进度）：
 
 1. **数据接入验证** — 连接器可达性、Schema 同步、样本预览、画像计算
 2. **本体实例化** — 启发式评分（Token Jaccard + 模糊匹配 + 类型兼容性）+ LLM 兜底
@@ -150,6 +156,22 @@ pnpm dev
 访问 `http://localhost:5173`，API 文档地址 `http://localhost:8001/docs`。
 
 > 首次启动自动建表、执行迁移并创建默认管理员账户（`admin` / `admin123`）。
+
+---
+
+## 问数应用与线上现状（2026-12）
+
+> 开发/接手必读 [AGENTS.md](AGENTS.md)（入口总览 + 坑清单），细节在 `docs/`。
+
+| 应用 | 链路 | 状态 |
+|---|---|---|
+| **MOM 问数** | Dify Chatflow → ontology `/api/v1/ask`（18090）→ ADG → Cube → MOM MySQL | 线上运行（10.51.13.7，12 容器） |
+| **WMS 问数** | Dify Chatflow → WMS MCP（wms_mcp_server.py，8777）→ ADG → Cube → Doris | 2026-12-04 缺陷修复弧已部署验证（92 用例：25 系统缺陷修复；部署记录 [deploy/](deploy/) 与 `data-agent/wms-wenshu/DEPLOY-2026-12-04.md`） |
+| **制造费用问数** | **PDP 模式**：对方 9005 自拼 SQL，调 ADG `GET /v1/capabilities` 拿权限（`row_policies` 行级条件下发） | ADG 侧已配置发布（4 角色 / 2 表 / ws_type 行级），对接文档在 `adg-all/docs/api/接入文档-制造费用问数-ADG-PDP.md` |
+
+**线上环境**：`10.51.13.7`，`http://10.51.13.7:18090`（admin/bonc），自检 `bash scripts/verify.sh`；Cube 14000（dev 模式，重启重载模型）；WMS MCP 为 **nohup 裸进程**（不走 systemd，重启要带原环境变量，见 DEPLOY 记录）。
+
+**数据权限（ADG）**：代码在 `D:\pythonWorkSpace\adg-all\adg`（独立 git 仓库，**push origin main → CI 自动部署**，无需手工打包）；网关 `https://iov-admin-gw-dev01.api.deepway.com/adg`；接入细节见 `docs/adg-integration-deploy.md`。
 
 ---
 
